@@ -157,15 +157,11 @@
     }
     var targetAttr = Number(idAttribute || 0);
     var i;
-    var fallback = null;
     for (i = 0; i < products.length; i += 1) {
       var product = products[i];
       var productId = product.id_product != null ? product.id_product : product.product_id;
       if (String(productId) !== String(idProduct)) {
         continue;
-      }
-      if (!fallback) {
-        fallback = product;
       }
       var attr = product.id_product_attribute != null
         ? Number(product.id_product_attribute)
@@ -174,7 +170,7 @@
         return product;
       }
     }
-    return fallback;
+    return null;
   }
 
   function lineAction(event) {
@@ -190,21 +186,47 @@
     return null;
   }
 
-  function parseLine(event, currency, expected) {
-    if (lineAction(event) !== expected) {
+  function copyProducts(products) {
+    return products && products.map(function (line) { return Object.assign({}, line); });
+  }
+
+  function updatedProducts(event) {
+    return cartProducts(event && event.resp && event.resp.cart)
+      || cartProducts(event && event.reason && event.reason.cart);
+  }
+
+  function cartFailed(resp) {
+    return resp && (resp.ok === false || resp.hasError || (Array.isArray(resp.errors) && resp.errors.length));
+  }
+
+  function parseLine(event, currency, expected, previous) {
+    if (lineAction(event) !== expected || cartFailed(event.resp)) {
       return null;
     }
-    var resp = event.resp;
-    if (resp && (resp.hasError || (Array.isArray(resp.errors) && resp.errors.length))) {
-      return null;
+    var reason = event.reason;
+    var idProduct = reason.idProduct;
+    var idProductAttribute = reason.idProductAttribute || 0;
+    var products = updatedProducts(event);
+    var before = findCartProduct(previous, idProduct, idProductAttribute);
+    var product = findCartProduct(products, idProduct, idProductAttribute);
+    var adding = expected === 'add_to_cart';
+    var oldQty = before ? Number(before.quantity) : 0;
+    // CartController returns the resulting line total. A deleted line can be absent entirely.
+    var newQty = NaN;
+    if (event.resp && event.resp.quantity != null) {
+      newQty = Number(event.resp.quantity);
+    } else if (product) {
+      newQty = Number(product.quantity);
+    } else if (products || reason.linkAction === 'delete-from-cart') {
+      newQty = 0;
     }
-    var quantity = 1;
-    if (resp && resp.quantity != null && isFinite(Number(resp.quantity)) && Number(resp.quantity) >= 1) {
-      quantity = Math.round(Number(resp.quantity));
+    var delta = adding ? newQty - oldQty : oldQty - newQty;
+    var quantity = previous && delta > 0 ? delta : Number(reason.quantity);
+    if (!(quantity > 0 && isFinite(quantity))) {
+      quantity = adding && !previous && newQty > 0 && isFinite(newQty) ? newQty : 1;
     }
-    var idProduct = event.reason.idProduct;
-    var idProductAttribute = event.reason.idProductAttribute || 0;
-    var product = findCartProduct(event.reason.cart, idProduct, idProductAttribute);
+    quantity = Math.round(quantity);
+    product = product || before;
     var fallback = null;
     if (product) {
       var unit = taxExcludedUnit(product);
@@ -273,11 +295,9 @@
     });
   }
 
-  function onUpdateCart(event, config, queue, http) {
+  function onUpdateCart(event, config, queue, http, previous) {
     var name = lineAction(event);
-    var parsed = name === 'add_to_cart'
-      ? parseAddedItem(event, config && config.currency)
-      : (name === 'remove_from_cart' ? parseRemovedItem(event, config && config.currency) : null);
+    var parsed = name && parseLine(event, config && config.currency, name, previous);
     if (!name || !parsed) {
       return Promise.resolve(false);
     }
@@ -743,20 +763,25 @@
     }
 
     function bindStorefront(config) {
+      function selectProduct(found) {
+        if (!found || !config.list || !config.list.map) {
+          return;
+        }
+        var index = config.list.map[found.id + ':' + found.attr];
+        if (index == null) {
+          index = config.list.map[found.id + ':0'];
+        }
+        var payload = selectItemPayload(listPayload(config), index);
+        if (payload) {
+          queue.enqueue('select_item', payload);
+        }
+      }
+
       var doc = win.document;
       if (doc && typeof doc.addEventListener === 'function') {
         doc.addEventListener('click', function (event) {
-          var found = productFromClick(event && (event.target || event.srcElement), doc);
-          if (!found || !config.list || !config.list.map) {
-            return;
-          }
-          var index = config.list.map[found.id + ':' + found.attr];
-          if (index == null) {
-            index = config.list.map[found.id + ':0'];
-          }
-          var payload = selectItemPayload(listPayload(config), index);
-          if (payload) {
-            queue.enqueue('select_item', payload);
+          if (event && !event.defaultPrevented) {
+            selectProduct(productFromClick(event.target || event.srcElement, doc));
           }
         });
         doc.addEventListener('change', function (event) {
@@ -798,20 +823,11 @@
         ps.on('updateConsent', function (detail) {
           consent(detail);
         });
-        ps.on('clickQuickView', function (dataset) {
-          if (!dataset || !config.list || !config.list.map) {
-            return;
+        ps.on('clickQuickView', function (source) {
+          if (source && source.closest) {
+            source = source.closest('[data-id-product]') || source;
           }
-          var id = dataset.idProduct != null ? dataset.idProduct : dataset.id_product;
-          var attr = dataset.idProductAttribute != null ? dataset.idProductAttribute : (dataset.id_product_attribute || 0);
-          var index = config.list.map[id + ':' + attr];
-          if (index == null) {
-            index = config.list.map[id + ':0'];
-          }
-          var payload = selectItemPayload(listPayload(config), index);
-          if (payload) {
-            queue.enqueue('select_item', payload);
-          }
+          selectProduct(productIds(source));
         });
         ps.on('updateProductList', function () {
           refreshList(config, doc);
@@ -877,8 +893,30 @@
         if (!ps || typeof ps.on !== 'function') {
           return false;
         }
+        // Core can replace prestashop.cart before our listener runs.
+        var previous = copyProducts(cartProducts(ps.cart));
         ps.on('updateCart', function (event) {
-          onUpdateCart(event, config, queue, http);
+          onUpdateCart(event, config, queue, http, previous);
+          if (!event || cartFailed(event.resp)) {
+            return;
+          }
+          var products = updatedProducts(event);
+          if (products) {
+            previous = copyProducts(products);
+          } else if (event.reason && event.reason.idProduct != null) {
+            // Hummingbird can emit a raw fetch Response for a deletion.
+            var line = findCartProduct(previous, event.reason.idProduct, event.reason.idProductAttribute);
+            if (line && event.reason.linkAction === 'delete-from-cart') {
+              previous.splice(previous.indexOf(line), 1);
+            } else if (event.resp && event.resp.quantity != null) {
+              if (!line) {
+                previous = previous || [];
+                line = { id_product: event.reason.idProduct, id_product_attribute: event.reason.idProductAttribute };
+                previous.push(line);
+              }
+              line.quantity = event.resp.quantity;
+            }
+          }
         });
         cartBound = true;
         return true;
@@ -919,19 +957,35 @@
     };
   }
 
+  function productIds(source) {
+    if (!source) {
+      return null;
+    }
+    var data = source.dataset || source;
+    var id = data.idProduct || data.id_product;
+    var attr = data.idProductAttribute || data.id_product_attribute;
+    if (source.getAttribute) {
+      id = id || source.getAttribute('data-id-product');
+      attr = attr || source.getAttribute('data-id-product-attribute');
+    }
+    return id ? { id: id, attr: attr || 0 } : null;
+  }
+
   function productFromClick(node, doc) {
     var clickable = false;
     var current = node;
     while (current && current !== doc) {
       var tag = current.tagName ? String(current.tagName).toUpperCase() : '';
+      // Classic may emit clickQuickView after our document listener runs.
+      if (current.getAttribute && current.getAttribute('data-link-action') === 'quickview') {
+        return null;
+      }
       if (tag === 'A') {
         clickable = true;
       }
-      if (clickable && current.getAttribute && current.getAttribute('data-id-product')) {
-        return {
-          id: current.getAttribute('data-id-product'),
-          attr: current.getAttribute('data-id-product-attribute') || '0',
-        };
+      var found = clickable && productIds(current);
+      if (found) {
+        return found;
       }
       current = current.parentNode;
     }

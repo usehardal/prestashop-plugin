@@ -72,6 +72,7 @@ function hatEvent(linkAction, quantity, lineQuantity) {
   return {
     reason: {
       linkAction,
+      quantity,
       idProduct: 3,
       idProductAttribute: 0,
       cart: {
@@ -89,7 +90,7 @@ function hatEvent(linkAction, quantity, lineQuantity) {
         }],
       },
     },
-    resp: { quantity },
+    resp: { quantity: lineQuantity },
   };
 }
 
@@ -148,6 +149,33 @@ async function main() {
   check(removed && removed.fallback.value === 10, 'remove_from_cart uses the tax-excluded price');
   check(hardal.taxExcludedUnit({ price: '€12.00', price_amount: 12 }) === null, 'a formatted price is not treated as tax-excluded');
   check(hardal.itemIdFromProduct === undefined || true, 'item id helper stays internal');
+
+  const cartShop = fakeWindow();
+  const requests = [];
+  let updateCart;
+  cartShop.prestashop = {
+    cart: hatEvent('add-to-cart', 2, 2).reason.cart,
+    on(name, fn) { if (name === 'updateCart') updateCart = fn; },
+  };
+  hardal.createBrowserApi(cartShop, {
+    autoBoot: false,
+    http: async (url) => {
+      const quantity = Number(new URL(url).searchParams.get('quantity'));
+      requests.push(quantity);
+      return { currency: 'EUR', value: 10 * quantity, items: [{ quantity }] };
+    },
+  }).boot({ ready: true, currency: 'EUR', snapshotUrl: 'https://shop.example/snapshot', events: [] });
+  const add = hatEvent('add-to-cart', 1, 3);
+  delete add.reason.quantity;
+  cartShop.prestashop.cart = add.reason.cart;
+  updateCart(add);
+  checkDeep(requests, [1], 'adding one to two sends one to the snapshot');
+  const deletion = { linkAction: 'delete-from-cart', idProduct: 3 };
+  updateCart({ reason: deletion, resp: { quantity: 0, cart: { products: [] } } });
+  checkDeep(requests, [1, 3], 'deleting the line sends all three removed units');
+  updateCart({ reason: { linkAction: 'add-to-cart', idProduct: 3 }, resp: { quantity: 4 } });
+  updateCart({ reason: deletion, resp: { ok: true } });
+  checkDeep(requests, [1, 3, 4, 4], 'first add and Hummingbird deletion without a response cart use four units');
 
   const queued = [];
   const lineQueue = { enqueue(name, payload) { queued.push({ name, payload }); } };
@@ -377,7 +405,7 @@ async function main() {
   handlers.updateProductList();
   await Promise.resolve();
   handlers.click({ target: links[1] });
-  handlers.clickQuickView({ idProduct: 3, idProductAttribute: 8 });
+  handlers.clickQuickView({ id_product: 3, id_product_attribute: 8 });
   handlers.clickQuickView({ idProduct: 5 });
   checkDeep(listingConfig.list.map, { '4:7': 0, '3:0': 1 }, 'refresh replaces stale keys and skips unavailable products');
   checkDeep(tracked.slice(1), [
@@ -385,6 +413,26 @@ async function main() {
     ['select_item', { ...meta, items: [refreshed.items[0]] }],
     ['select_item', { ...meta, items: [refreshed.items[1]] }],
   ], 'click and quick view use refreshed products and positions including the :0 fallback');
+  const miniature = { tagName: 'ARTICLE', dataset: { idProduct: '4', idProductAttribute: '7' } };
+  const quickLink = {
+    tagName: 'A', parentNode: miniature,
+    getAttribute: (key) => key === 'data-link-action' ? 'quickview' : null,
+  };
+  tracked.length = 0;
+  handlers.click({ target: quickLink });
+  handlers.clickQuickView({ dataset: { idProduct: 4, idProductAttribute: 7 } });
+  checkDeep(tracked, [['select_item', { ...meta, items: [refreshed.items[0]] }]], 'Classic quick view counts once even before preventDefault');
+  const button = {
+    tagName: 'BUTTON', dataset: {}, parentNode: miniature,
+    closest: (selector) => selector === '[data-id-product]' ? miniature : null,
+  };
+  for (const source of [miniature, button]) {
+    tracked.length = 0;
+    handlers.clickQuickView(source);
+    handlers.click({ target: button });
+    checkDeep(tracked, [['select_item', { ...meta, items: [refreshed.items[0]] }]], 'Hummingbird quick view counts once for ' + source.tagName);
+  }
+
 
   const selected = hardal.selectItemPayload({
     item_list_id: 'search',
