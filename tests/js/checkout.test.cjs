@@ -58,7 +58,7 @@ test('carrier waits for delivery update before requesting merchandise', async ()
   assert.equal(b.requests.length, count);
   b.state.cart = cart(2);
   b.state.cart.payload.coupon = 'NEW';
-  b.ps.emit('updatedDeliveryForm');
+  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === b.carrier }] });
   await flush();
   assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info']);
   assert.equal(b.hits[1][1].coupon, 'NEW');
@@ -72,13 +72,14 @@ test('checkout and cart pages, carrier and payment IDs deduplicate duplicate the
   b.state.inputs['input[name^="delivery_option"]:checked'] = carrier;
   b.state.inputs['input[name="payment-option"]:checked'] = payment;
   b.doc.emit('change', { target: carrier });
-  b.ps.emit('updatedDeliveryForm');
+  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === carrier }] });
   b.doc.emit('change', { target: payment });
   b.ps.emit('termsUpdated');
+  await flush();
   carrier.value = '4,';
   payment.id = 'payment-option-2';
   b.doc.emit('change', { target: carrier });
-  b.ps.emit('updatedDeliveryForm');
+  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === carrier }] });
   b.doc.emit('change', { target: payment });
   b.ps.emit('termsUpdated');
   await flush();
@@ -92,16 +93,4 @@ test('checkout and cart pages, carrier and payment IDs deduplicate duplicate the
   assert.deepEqual(repeat.names(), []);
   assert.deepEqual(view.names(), ['view_cart']);
   assert.equal(view.hits[0][1].coupon, undefined);
-});
-
-test('submitting during the carrier snapshot cannot lock in the old coupon', async () => {
-  const b = await checkout();
-  b.doc.emit('change', { target: b.carrier });
-  b.state.cart = cart(2);
-  b.state.cart.payload.coupon = 'NEW';
-  b.ps.emit('updatedDeliveryForm');
-  b.doc.emit('submit', { target: { id: 'js-delivery' } });
-  await flush();
-  assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info']);
-  assert.equal(b.hits[1][1].coupon, 'NEW');
 });

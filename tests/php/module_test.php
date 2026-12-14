@@ -4,7 +4,7 @@ echo "\n# module lifecycle and storefront guard\n";
 
 $module = resetHardalState();
 check($module->install() === true, 'install succeeds');
-check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent', 'actionAuthentication', 'actionCustomerAccountAdd', 'actionWishlistAddProduct', 'actionObjectOrderSlipAddAfter'], 'install registers the storefront and account hooks');
+check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent'], 'install registers the storefront and GDPR hooks');
 check(Configuration::get(Hardalanalytics::KEY_AUTO) == 1, 'auto-track defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_SPA) == 1, 'spa defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_IDENTIFY) == 1, 'identify defaults to on');
@@ -106,7 +106,7 @@ function storefrontSnapshot($module, $config, $event)
 {
     $_SERVER['REQUEST_METHOD'] = 'POST';
     $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
-    $session = hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => $config['scope']]);
+    $session = hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $config['scope']]);
     $_SERVER['HTTP_X_HARDAL_TOKEN'] = $session['token'];
     $params = $config['page'] === 'product' ? [
         'id_product' => (string) $config['productId'], 'id_product_attribute' => (string) $config['attribute'], 'quantity' => '1',
@@ -122,9 +122,7 @@ function storefrontSnapshot($module, $config, $event)
 $productPayload = storefrontSnapshot($module, $productConfig, 'view_item');
 check_eq($productPayload['value'], 73.61, 'view_item value is the tax-excluded price');
 check_eq($productPayload['items'][0]['item_id'], 'SKU-3', 'view_item item_id is the reference');
-check_eq($productPayload['items'][0]['item_sku'], 'SKU-3', 'view_item includes item_sku');
 check_eq($productPayload['items'][0]['quantity'], 1, 'view_item quantity is 1');
-check(strpos($productPayload['items'][0]['item_url'], '/product/3') !== false, 'view_item includes the product url');
 check($productConfig['identify'] === true, 'identify is enabled in the page config without traits');
 check(strpos($productHtml, 'page_view') === false, 'the module does not send its own page_view');
 
@@ -134,7 +132,6 @@ foreach ([0 => 'SKU-M', 8 => 'SKU-L'] as $requested => $sku) {
     Product::$defaults[3] = 7;
     Combination::$fixtures[7] = ['reference' => 'SKU-M'];
     Combination::$fixtures[8] = ['reference' => 'SKU-L'];
-    Product::$attributes['3:7'] = [['group' => 'Size', 'value' => 'M']];
     Tools::$values['id_product'] = 3;
     if ($requested) {
         Tools::$values['id_product_attribute'] = $requested;
@@ -144,10 +141,7 @@ foreach ([0 => 'SKU-M', 8 => 'SKU-L'] as $requested => $sku) {
     $item = storefrontSnapshot($module, $config, 'view_item')['items'][0];
     check_eq($item['item_id'], $sku, 'view_item uses the requested or default combination');
     $added = $module->buildAddToCartPayload(3, $requested ?: 7, 1);
-    check_eq($item['item_sku'], $added['items'][0]['item_sku'], 'view and cart SKUs agree');
-    if (!$requested) {
-        check_eq($item['item_variant'], 'Size: M', 'view_item includes the default variant');
-    }
+    check_eq($item['item_id'], $added['items'][0]['item_id'], 'view and cart SKUs agree');
 }
 
 $module = configuredModule();
@@ -281,7 +275,11 @@ check($module->purchaseSnapshot($order, 12, 'fixture') === null, 'wrong cart is 
 $order->id_shop = 2;
 check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'foreign shop order is denied');
 $order->id_shop = 1;
+$order->id_carrier = 5;
+$order->payment = 'Card';
 $first = $module->purchaseSnapshot($order, 13, 'fixture');
+check_eq($first['shipping_tier'], 'Express', 'purchase uses the order carrier');
+check_eq($first['payment_type'], 'Card', 'purchase uses the order payment label');
 check_eq($first['currency'], 'USD', 'purchase uses the USD order despite the EUR storefront');
 check_eq($first['transaction_id'], 'XKBKNABJK', 'purchase uses the order reference');
 check_eq($first['tax'], 6.2, 'purchase tax is separate');
@@ -300,10 +298,9 @@ check_eq($split['coupon'], 'SUMMER20', 'split purchase deduplicates coupons');
 Order::$siblings = [];
 $order->total_discounts_tax_excl = 1.01;
 $discounted = $module->purchaseSnapshot($order, 13, 'fixture');
-check_eq($discounted['value'], 18.99, 'cart discount preserves indivisible cents');
-check_eq(array_sum(array_map(function ($item) {
-    return $item['price'] * $item['quantity'];
-}, $discounted['items'])), 18.99, 'discounted item sum matches value');
+check_eq($discounted['value'], 18.99, 'cart discount reduces order value');
+check_eq(array_column($discounted['items'], 'price'), [10], 'cart rules leave unit prices unchanged');
+check_eq($discounted['items'][0]['quantity'], 2, 'discount does not split a line');
 
 $module = configuredModule();
 $order->reference = 'OTHER';
@@ -331,6 +328,7 @@ check_eq($line['value'], 30.0, 'the snapshot prices the added quantity without t
 check_eq($line['items'][0]['quantity'], 3, 'the snapshot quantity is the quantity added');
 
 $module = resetHardalState();
+Db::getInstance()->sql = [];
 $module->install();
 Configuration::updateValue(Hardalanalytics::KEY_DOMAIN, 'https://analytics.example.com');
 check($module->uninstall() === true, 'uninstall succeeds');
@@ -343,10 +341,9 @@ check($module->version === '1.0.0' && strpos(file_get_contents($root . 'config.x
 check(!glob($root . 'upgrade/*.php'), 'fresh install only');
 check_eq(array_slice(Shop::$contexts, -4), [[4, null], [1, 1], [4, null], [1, 1]], 'install and uninstall restore shop context');
 $sql = Db::getInstance()->sql;
-foreach (['account', 'refund', 'purchase'] as $table) {
-    check(strpos(implode("\n", $sql), 'CREATE TABLE IF NOT EXISTS `ps_hardal_' . $table . '`') !== false
-        && strpos(end($sql), 'ps_hardal_' . $table) !== false, 'create and drop ' . $table);
-}
+check_eq(substr_count(implode("\n", $sql), 'CREATE TABLE'), 1, 'only purchase storage is installed');
+check(strpos(implode("\n", $sql), 'CREATE TABLE IF NOT EXISTS `ps_hardal_purchase`') !== false, 'purchase table created');
+check_eq(end($sql), 'DROP TABLE IF EXISTS `ps_hardal_purchase`', 'purchase table removed');
 
 $module = configuredModule();
 Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 0);
@@ -398,15 +395,6 @@ $module->hookDisplayHeader([]);
 check_eq(Configuration::$readShop, 2, 'configuration follows shop context');
 
 $module = configuredModule();
-$module->context->customer->id = 7;
-$module->context->customer->logged = true;
-$module->hookActionCustomerAccountAdd(['newCustomer' => (object) ['is_guest' => 1]]);
-check_eq($module->claimEvents('granted')['events'], [], 'guest checkout is not sign_up');
-$module->hookActionAuthentication([]);
-$module->context->shop->id = 2;
-check_eq($module->claimEvents('granted')['events'], [], 'login stays in originating shop');
-
-$module = configuredModule();
 $module->context->controller->php_self = 'order-confirmation';
 Tools::$values = ['id_cart' => 13, 'key' => 'fixture', 'id_order' => 42];
 $html = $module->hookDisplayHeader([]);
@@ -419,7 +407,7 @@ Shop::$scope = Shop::CONTEXT_SHOP;
 
 foreach (['hook', 'table', 'configuration'] as $failure) {
     $module = resetHardalState();
-    $module->failHook = $failure === 'hook' ? 'actionAuthentication' : null;
+    $module->failHook = $failure === 'hook' ? 'displayHeader' : null;
     $db = Db::getInstance();
     $db->failCreate = $failure === 'table';
     Configuration::$fail = $failure === 'configuration' ? Hardalanalytics::KEY_IDENTIFY : null;
@@ -429,7 +417,7 @@ foreach (['hook', 'table', 'configuration'] as $failure) {
     check_eq(Module::$uninstalls, $uninstalls + 1, 'rollback calls parent uninstall');
     check_eq($module->hooks, [], 'rollback removes registered hooks');
     check_eq(Configuration::$store, [], 'rollback removes partial configuration');
-    check_eq(end($db->sql), 'DROP TABLE IF EXISTS `ps_hardal_purchase`, `ps_hardal_account`, `ps_hardal_refund`',
+    check_eq(end($db->sql), 'DROP TABLE IF EXISTS `ps_hardal_purchase`',
         'rollback drops all module tables');
     $db->failCreate = false;
     Configuration::$fail = null;

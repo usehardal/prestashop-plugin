@@ -3,6 +3,7 @@
   var tag = doc.getElementById('hardalanalytics-tracker');
   if (!node || !tag || win.HardalPrestashop) return;
   var config = JSON.parse(node.textContent);
+  if (config.page === 'password' || config.page === 'password-reset') return;
   var url = new URL(win.location.href);
   var confirmation = config.page === 'order-confirmation';
   var cartId = confirmation && Number(url.searchParams.get('id_cart'));
@@ -46,10 +47,8 @@
   var currency;
   var epoch = 0;
   var active = true;
-  var claimed;
   var refreshingSession = false;
   var purchase;
-  var select;
   var polls = 0;
   var timer;
   var listeners = [];
@@ -91,10 +90,9 @@
     }).then(function (body) {
       if (active && stamp === epoch) {
         if (body.error === 'token' && current === session) {
-          // A session change invalidates outstanding work. Never resubmit a claim for another customer.
+          // A session change invalidates outstanding work.
           epoch++;
           queue.length = 0;
-          select = null;
           bridge.pause();
           if (refreshingSession) return {};
           refreshingSession = true;
@@ -128,34 +126,26 @@
   }
   function send(name, payload) {
     if (!active || !payload) return;
-    if (available()) return track(name, payload);
-    if (name === 'select_item') {
-      if (bridge.granted() && !(win.hrd && win.hrd.track)) select = { payload, version: bridge.version() };
-      return;
-    }
     if (queue.length === MAX_EVENTS) queue.shift();
-    queue.push({ name, payload });
+    queue.push({ name, payload, version: bridge.version() });
+    flushEvents();
+  }
+
+  function flushEvents() {
+    while (queue.length && available()) {
+      var event = queue.shift();
+      if (event.version === bridge.version()) track(event.name, event.payload);
+    }
   }
 
   function drain() {
     if (!available()) return;
-    if (select && bridge.granted() && select.version === bridge.version()) track('select_item', select.payload);
-    select = null;
-    while (queue.length && available()) {
-      var event = queue.shift();
-      if (!event.version || event.version === bridge.version()) track(event.name, event.payload);
-    }
+    flushEvents();
     if (!bridge.granted() || !session) return;
     var version = bridge.version();
     session.then(function (user) {
       if (version !== bridge.version() || !user.signedIn || !available()) return;
       bridge.identify();
-      if (claimed === version || !bridge.confirmed()) return;
-      claimed = version;
-      post(config.authUrl, { consent: 'granted' }).then(function (body) {
-        if (version !== bridge.version() || !bridge.granted() || !available()) return;
-        (body.events || []).forEach(function (event) { track(event.name, event.payload); });
-      }).catch(function () {});
     });
   }
 
@@ -170,7 +160,7 @@
   }
 
   function bootstrap() {
-    return request(config.authUrl, { bootstrap: 1, scope_id: config.scope })
+    return request(config.snapshotUrl, { bootstrap: 1, scope_id: config.scope })
       .catch(function () { return {}; });
   }
 
@@ -200,7 +190,7 @@
     currency = user.currency;
     var selection = take('select');
     if (selection && selection.currency === currency) {
-      queue.unshift({ name: 'select_item', payload: selection.payload, version: bridge.version() });
+      queue.unshift({ name: 'select_item', payload: selection.payload, version: bridge.version(), transferred: true });
       if (queue.length > MAX_EVENTS) queue.pop();
     }
     bridge.insert(tag);
@@ -215,8 +205,16 @@
     });
   } else if (pending) fetchPurchase(pending);
   ready(function (ps) {
-    ps.on('cookieConsent', bridge.cmp);
-    ps.on('updateConsent', bridge.cmp);
+    ['login', 'sign_up'].forEach(function (name) {
+      var sent = false;
+      ps.on(name, function (event) {
+        if (sent || (event && (event.success === false || event.error))) return;
+        send(name, { method: 'PrestaShop' });
+        sent = true;
+      });
+    });
+    ps.on('cookieConsent', bridge.consent);
+    ps.on('updateConsent', bridge.consent);
   });
   var restoreCart = win.HardalCart(win, config, snapshot, send, ready, storage, impressions);
   var catalog = win.HardalCatalog(win, config, snapshot, send, ready, impressions);
@@ -225,30 +223,33 @@
   });
   win.addEventListener('pagehide', function () {
     if (win.clearTimeout) win.clearTimeout(timer);
-    if (select && select.version === bridge.version()) {
+    var select = queue.slice().reverse().find(function (event) {
+      return event.name === 'select_item' && !event.transferred && event.version === bridge.version();
+    });
+    if (select) {
       storage('select', { time: Date.now(), data: { currency, payload: select.payload } });
     }
     if (purchase && purchase !== pending) storage('purchase', { time: Date.now(), data: purchase });
     active = false;
     epoch++;
     queue.length = 0;
-    purchase = select = null;
+    purchase = null;
   });
   win.addEventListener('pageshow', function (event) {
     if (!event.persisted) return;
     bridge.pause(true);
-    active = true;
     var restored = epoch;
     session = bootstrap();
     session.then(function (user) {
-      if (!active || restored !== epoch || !user.ok || !user.token) return;
+      if (restored !== epoch || !user.ok || !user.token) return;
+      active = true;
       currency = user.currency;
       bridge.resume();
       bridge.insert(tag);
+      restoreCart();
+      catalog.restore();
+      poll();
     });
-    restoreCart();
-    catalog.restore();
-    poll();
   });
   poll();
 })(window, document);

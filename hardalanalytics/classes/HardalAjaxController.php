@@ -13,7 +13,17 @@ abstract class HardalAjaxController extends ModuleFrontController
     public function init()
     {
         parent::init();
+        $this->content_only = true;
         $this->ajax = true;
+    }
+
+    // JSON requests need core context, never the storefront cart presenter.
+    final public function initContent()
+    {
+    }
+
+    final public function display()
+    {
     }
 
     final public function displayAjax()

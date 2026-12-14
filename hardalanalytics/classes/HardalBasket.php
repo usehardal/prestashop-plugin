@@ -56,13 +56,8 @@ trait HardalBasket
 
         $rules = (array) $cart->getCartRules(CartRule::FILTER_ACTION_ALL, false);
 
-        foreach ($rules as $index => $rule) {
-            if (!empty($rule['free_shipping']) && !empty($rule['value_tax_exc'])) {
-                $rules[$index]['value_tax_exc'] -= $cart->getOrderTotal(false, Cart::ONLY_SHIPPING);
-            }
-        }
         $payload = $this->builder($currency)->beginCheckout(
-            $currency->iso_code, $rows, $this->codesFromRules($rules), $discount, $products, $rules
+            $currency->iso_code, $rows, $this->codesFromRules($rules), $discount, $products
         );
         $keys = [];
         if ($payload) {
@@ -97,7 +92,6 @@ trait HardalBasket
         }
 
         // Multiple delivery addresses can create several orders for one cart.
-        // Keep each parcel's discounts attached to its own lines.
         $orders = [(int) $order->id => $order];
         foreach (Order::getByReference($reference) as $part) {
             if ((int) $part->id_cart === (int) $cartId && (int) $part->id_shop === (int) $order->id_shop
@@ -125,6 +119,11 @@ trait HardalBasket
             }
             foreach (['value', 'tax', 'shipping'] as $field) {
                 $result[$field] = $money->money($result[$field] + $parcel[$field]);
+            }
+            foreach (['shipping_tier', 'payment_type'] as $field) {
+                if (isset($parcel[$field]) && !isset($result[$field])) {
+                    $result[$field] = $parcel[$field];
+                }
             }
             foreach ($parcel['items'] as $item) {
                 $result['items'][] = $item;
@@ -169,40 +168,26 @@ trait HardalBasket
             }
             $idProduct = isset($product['id_product']) ? (int) $product['id_product'] : 0;
             $idAttribute = isset($product['id_product_attribute']) ? (int) $product['id_product_attribute'] : 0;
-            if (!$this->visibleProduct($idProduct, $idAttribute, $sku) || $this->cartUnitPriceExclTax($product) === null) {
+            $catalog = $this->visibleProduct($idProduct, $idAttribute, $sku);
+            if (!$catalog || $this->cartUnitPriceExclTax($product) === null) {
                 return [];
             }
             $row = [
-                'reduction_applies' => !empty($product['reduction_applies']),
                 'cart_key' => implode(':', [$idProduct, $idAttribute, (int) ($product['id_customization'] ?? 0)]),
                 'id_product' => $idProduct,
                 'id_product_attribute' => $idAttribute,
                 'reference' => $sku !== '' ? $sku : ($product['reference'] ?? ''),
                 'name' => isset($product['name']) ? $product['name'] : '',
-                'total_price_tax_excl' => $product['total'] ?? null,
                 'price_tax_excl' => $this->cartUnitPriceExclTax($product),
                 'quantity' => isset($product['cart_quantity']) ? $product['cart_quantity'] : (isset($product['quantity']) ? $product['quantity'] : 1),
                 'category_name' => $product['category_name'] ?? '',
                 'manufacturer_name' => isset($product['manufacturer_name']) ? $product['manufacturer_name'] : '',
-                'url' => $this->productUrl($idProduct, $idAttribute),
             ];
-            if (isset($product['price_without_reduction_without_tax']) && is_numeric($product['price_without_reduction_without_tax'])) {
-                $row['regular_price_tax_excl'] = (float) $product['price_without_reduction_without_tax'];
-            }
-            if (isset($product['attributes_small']) && !is_array($product['attributes_small'])) {
-                $row['variant'] = $product['attributes_small'];
-            } elseif (isset($product['attributes'])) {
-                $row['variant'] = $product['attributes'];
-            }
-            if ($row['manufacturer_name'] === '' || $row['category_name'] === '') {
-                $details = $this->enrichCatalog($idProduct, $row['reference'], $row['category_name'], $row['manufacturer_name']);
-                $row['category_name'] = $details['category'];
-                $row['manufacturer_name'] = $details['brand'];
-            }
+            $row['category_name'] = $row['category_name'] ?: $this->categoryName($catalog);
+            $row['manufacturer_name'] = $row['manufacturer_name'] ?: $this->brandName($catalog);
             // ONLY_PRODUCTS already excludes explicitly split gifts.
             if (!empty($product['is_gift'])) {
-                $row['price_tax_excl'] = $row['total_price_tax_excl'] = 0;
-                $row['is_gift'] = true;
+                $row['price_tax_excl'] = 0;
             }
             $rows[] = $row;
         }
@@ -257,23 +242,11 @@ trait HardalBasket
                 'id_product_attribute' => $idAttribute,
                 'reference' => $enriched['reference'],
                 'name' => !empty($enriched['name']) ? $enriched['name'] : ($product['product_name'] ?? $product['name'] ?? ''),
-                'reduction_applies' => !empty($product['reduction_applies']) || (float) ($product['reduction_percent'] ?? 0) > 0
-                    || (float) ($product['reduction_amount_tax_excl'] ?? $product['reduction_amount'] ?? 0) > 0,
                 'price_tax_excl' => $unit,
-                'total_price_tax_excl' => $product['total_price_tax_excl'] ?? null,
                 'quantity' => isset($product['product_quantity']) ? $product['product_quantity'] : (isset($product['quantity']) ? $product['quantity'] : 1),
                 'category_name' => $enriched['category'],
                 'manufacturer_name' => $enriched['brand'],
-                'url' => $this->productUrl($idProduct, $idAttribute),
-                'variant' => $this->variantFor($idProduct, $idAttribute),
             ];
-            if (isset($product['original_product_price']) && $product['original_product_price'] > $unit) {
-                $row['regular_price_tax_excl'] = (float) $product['original_product_price'];
-            } elseif (!empty($product['reduction_percent']) && $product['reduction_percent'] < 100) {
-                $row['regular_price_tax_excl'] = $unit / (1 - $product['reduction_percent'] / 100);
-            } elseif (!empty($product['reduction_amount_tax_excl'])) {
-                $row['discount'] = (float) $product['reduction_amount_tax_excl'];
-            }
             $rows[] = $row;
         }
 
@@ -298,38 +271,25 @@ trait HardalBasket
 
         $discount = (float) ($order->total_discounts_tax_excl ?? 0);
         $rules = (array) $order->getCartRules();
-        foreach ($rules as $index => $rule) {
-            // Order rows record amounts but omit product and gift targeting.
-            if (!empty($rule['id_cart_rule'])) {
-                $target = new CartRule((int) $rule['id_cart_rule']);
-                if ($this->isLoaded($target)) {
-                    foreach (['reduction_product', 'gift_product', 'gift_product_attribute',
-                        'reduction_amount', 'reduction_percent', 'reduction_exclude_special'] as $field) {
-                        $rules[$index][$field] = $target->{$field};
-                    }
-                    if (empty($rule['code'])) {
-                        $rules[$index]['code'] = $target->code;
-                    }
-                }
-            }
+        foreach ($rules as $rule) {
             if (!empty($rule['free_shipping'])) {
-                $rules[$index]['value_tax_excl'] = ($rule['value_tax_excl'] ?? 0) - $shipping;
                 $discount -= $shipping;
                 $shipping = 0;
             }
         }
 
         return [
-            'rules' => $rules,
+            'shipping_tier' => !empty($order->id_carrier) ? trim((string) (new Carrier((int) $order->id_carrier))->name) : '',
+            'payment_type' => trim((string) ($order->payment ?? '')),
             'products' => $order->total_products ?? null,
             'discount' => max(0, $discount),
             'tax' => $tax,
             'shipping' => max(0, $shipping),
-            'coupon' => $this->codesFromRules($rules, false),
+            'coupon' => $this->codesFromRules($rules),
         ];
     }
 
-    private function codesFromRules(array $rules, $lookup = true)
+    private function codesFromRules(array $rules)
     {
         $codes = [];
         foreach ($rules as $rule) {
@@ -337,7 +297,7 @@ trait HardalBasket
                 continue;
             }
             $code = trim((string) (isset($rule['code']) ? $rule['code'] : ''));
-            if ($lookup && $code === '' && !empty($rule['id_cart_rule']) && class_exists('CartRule')) {
+            if ($code === '' && !empty($rule['id_cart_rule']) && class_exists('CartRule')) {
                 $cartRule = new CartRule((int) $rule['id_cart_rule']);
                 if (isset($cartRule->code)) {
                     $code = trim((string) $cartRule->code);

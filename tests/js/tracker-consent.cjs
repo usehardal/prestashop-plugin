@@ -41,3 +41,27 @@ for (const grantFirst of [true, false]) {
     assert.deepEqual(calls.map(c => c.body.consentStatus), ['granted', 'denied', 'denied']);
   });
 }
+
+test('unknown sends a Virgo page view without overriding server consent', async () => {
+  const b = require('./browser.cjs').browser({ late: true, signedIn: true });
+  await flush();
+  const calls = [];
+  b.doc.currentScript = b.scriptsLoaded[0];
+  assert.equal('data-consent' in b.doc.currentScript.attrs, false);
+  b.doc.currentScript.setAttribute('data-auto-track', 'false');
+  b.doc.currentScript.setAttribute('data-spa', 'false');
+  vm.runInNewContext(tracker, { window: b.win, document: b.doc, URL, navigator: {}, fetch: async (_, init) => {
+    calls.push(JSON.parse(init.body));
+    return { ok: true, text: async () => JSON.stringify({ success: true, data: { consentStatus: 'granted' } }) };
+  } });
+  b.doc.currentScript.onload();
+  assert.equal(b.win.hrd.consentStatus().data.consent, 'unknown');
+  await b.win.hrd.pageview('https://shop.example/');
+  b.timers.shift().fn();
+  await flush();
+  assert.equal(b.win.hrd.consentStatus().data.consent, 'unknown');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].events[0].eventName, 'page_view');
+  assert.equal('consentStatus' in calls[0], false);
+  assert.deepEqual(b.writes, []);
+});

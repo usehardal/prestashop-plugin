@@ -1,70 +1,65 @@
 # Hardal Analytics for PrestaShop 8 and 9
 
-Version 1.0.0 sends Hardal events from the storefront browser on Classic and Hummingbird. The back office only configures the module. No Hardal login or OAuth is required. See [LICENSE](LICENSE).
+Version 1.0.0 sends events from the storefront browser on Classic and Hummingbird.
 
 ## Setup
 
-1. Run `bash scripts/build-zip.sh`. Upload `dist/hardalanalytics.zip` in **Modules → Module Manager** and install **Hardal Analytics**. This build targets a fresh installation. Remove any existing theme tracker snippet.
-2. In multishop, select an individual shop before opening **Configure**. Enter the HTTPS tracking origin, tenant UUID and source UUID from Hardal Setup. Use an origin such as `https://analytics.example.com`. A trailing slash is fine. Paths, credentials, queries and fragments are rejected.
-3. Choose auto-track, SPA tracking and identification of signed-in customers. All three default to on. Repeat for each shop. Install and uninstall operate across all shops. Uninstall removes the module settings and its three tables.
-4. Purge storefront and asset caches. In the browser Network panel, verify one async `tracker.js` in the main document and private POST responses with `Cache-Control: private, no-store`. Check the events in **Hardal → Engagement → Events**.
+1. Remove any existing Hardal theme snippet. In **Modules → Module Manager**, upload `hardalanalytics.zip` and install **Hardal Analytics**. For a fresh build, run `bash scripts/build-zip.sh` and use the ZIP in `dist/`.
+2. Open **Configure**. Copy the HTTPS tracking origin (such as `https://analytics.example.com`), tenant UUID and source UUID from Hardal Setup. Save your choices for automatic tracking, SPA tracking and customer identification. All three default to on.
+3. In multishop, configure each shop separately. Installation and removal apply across shops. Uninstall deletes the settings and purchase deduplication table.
+4. Connect your consent tool as described below. Clear storefront and asset caches. Exclude the [private endpoints](postman/prestashop.postman_collection.json) from shared caches.
+5. Visit a product and add it to the cart. Check for one `tracker.js` request in your browser’s Network panel and look for `view_item` and `add_to_cart` in **Hardal → Engagement → Events**.
 
-## Consent and identity
+## Consent
 
-The CMP owns the saved decision. Before the module boots, set `window.hardalAnalyticsConsent` to `"granted"`, `"denied"`, or a synchronous getter. Use a getter for back/forward cache restores. Pass each change to the bridge.
+Your consent tool saves the decision. Before the module loads, set `window.hardalAnalyticsConsent` to `"granted"`, `"denied"` or a synchronous getter. Forward changes through the bridge. Adapt these example callbacks to your tool.
 
 ```js
-window.hardalAnalyticsConsent = () => cmp.getAnalyticsDecision();
-cmp.onAnalyticsChange(allowed => {
-  window.HardalPrestashop?.consent(allowed ? "granted" : "denied");
-});
+window.hardalAnalyticsConsent = () => cmp.getAnalyticsDecision()
+cmp.onAnalyticsChange(decision => window.HardalPrestashop?.consent(decision))
 ```
 
-The bridge also accepts `cookieConsent` on window or document and `cookieConsent` or `updateConsent` on the PrestaShop bus. Supply an explicit analytics decision, for example `{analytics: true}`. For [psgdpr](https://github.com/PrestaShop/psgdpr/blob/dev/views/templates/hook/display_rgpd_consent.tpl), enable consent for Hardal and render the analytics-specific `displayGDPRConsent` field with Hardal's module ID on a private form. Only changes to `psgdpr_consent_checkbox_<Hardal module ID>` affect the bridge. Registration and other modules' checkboxes do not grant analytics consent. Supply the saved choice through the CMP on subsequent pages.
+With no decision, consent stays `unknown`. The module omits `data-consent` and leaves the tracker’s earlier decision alone. Only the string `"granted"` grants consent in `hrd.consent()`.
 
-Before inserting the tracker, the browser sets `data-consent` from the latest decision. Unknown defaults to denied for anonymous measurement. The module never writes cookies or local storage. Only a grant enables guarded tab storage. Hardal manages its own identity cookie after consent. A signed-in customer with a confirmed grant can be identified by customer ID and available email, first and last name, numeric phone, city, state, postal code and country code. Address data must belong to that customer. Turning identification off leaves commerce tracking enabled.
+The bridge also listens for `cookieConsent` and `updateConsent` on window, document and the PrestaShop event bus. **A generic `{accepted: true}` grants analytics consent and `{accepted: false}` denies it.** An explicit `analytics_storage` or `analytics` choice takes priority. With psgdpr, enable Hardal and render its `displayGDPRConsent` checkbox on a private form. Only Hardal’s own checkbox changes analytics consent.
+
+The module writes no cookies or local storage. It uses session storage only after a grant. When identification is enabled, the module requests a signed-in customer’s ID and available contact and address details only after the tracker confirms the grant.
 
 ## Events
 
-Merchandise events use `currency`, `value` and `items`. Value sums discounted, tax-excluded unit prices times quantities. It excludes shipping and wrapping. The server applies known product and gift rules first, then spreads remaining discounts proportionally at currency precision. A line may split across two unit prices to preserve minor units. Items include `item_id` (SKU, otherwise `product:<id>` or `combination:<id>`), name, brand, category, price and quantity, with variant, SKU, URL, discount and additional categories when available.
-
-| Event | Trigger and fields |
+| Event | When it fires |
 | --- | --- |
-| `view_item` | Product page or changed combination, including group queries and attribute anchors. Quantity one. |
-| `view_item_list` | Category, search, manufacturer, supplier, new products, bestsellers or prices drop. List ID, name and indexed items, up to 48 pairs. |
-| `select_item` | Product link or quick view. Same list fields and one resolved item. Swatches require an exact combination in the resolved list. |
-| `view_promotion`, `select_promotion` | First intersection or click on `data-promotion-id`. Optional `data-promotion-name`, `data-creative-name` and `data-creative-slot`. |
-| `search` | Search results with `search_term` from `s`. Email-like terms and token or key assignments are skipped. |
-| `add_to_cart`, `remove_from_cart` | Successful `updateCart` quantity change for the same product, combination and customization. |
-| `add_to_wishlist` | Native blockwishlist success hook on a later visit. Other integrations can emit `prestashop.emit('addedToWishlist', {idProduct: 3, idProductAttribute: 7})` or `addToWishlist` after success. |
-| `view_cart` | Cart page with all visible items. |
-| `begin_checkout` | Arrival on the order page. Includes `coupon` when available. |
-| `add_shipping_info` | Carrier change after the delivery update, or delivery submission. `shipping_tier` uses the carrier name, deduplicated by carrier ID. |
-| `add_payment_info` | Payment choice or confirmation. `payment_type` uses the label, deduplicated by option or module ID. |
-| `purchase` | Confirmation, excluding error and canceled orders and any split purchase containing one. Order reference as `transaction_id`, merchandise, tax, tax-excluded shipping and optional coupon. |
-| `refund` | Credit slip on a later signed-in visit. Original transaction ID, currency and tax-excluded product value. Partial slips use detail amounts. Shipping-only credits are skipped. |
-| `login`, `sign_up` | Successful authentication or registration with `method: "PrestaShop"`. |
+| `view_item` | Product view or combination change |
+| `view_item_list` | Product list or search results, up to 48 products |
+| `select_item` | Product link or quick view in a resolved list |
+| `view_promotion` | First appearance of an element with `data-promotion-id` |
+| `select_promotion` | Click on that promotion |
+| `search` | Search results with a nonempty, filtered search term |
+| `add_to_cart` | Confirmed quantity increase |
+| `remove_from_cart` | Confirmed quantity decrease or removal |
+| `add_to_wishlist` | Storefront success signal `addedToWishlist` or `addToWishlist` with `idProduct` and optional `idProductAttribute` |
+| `view_cart` | Cart page |
+| `begin_checkout` | Checkout starts |
+| `add_shipping_info` | Delivery update or submission |
+| `add_payment_info` | Payment selection or confirmation |
+| `purchase` | Order confirmation, excluding error or canceled orders |
+| `refund` | Unsupported in v1 |
+| `login` | Theme emits `prestashop.emit('login')` after success |
+| `sign_up` | Theme emits `prestashop.emit('sign_up')` after success |
 
-## Private requests and delivery
+Account events use `method: "PrestaShop"`. Items include `item_id`, `item_name`, `item_brand`, `item_category`, `price` and `quantity`. The ID uses the SKU/reference, then the plain combination ID, then the plain product ID. List events add `item_list_id`, `item_list_name` and a zero-based item `index`.
 
-Cacheable module HTML carries only public settings, page type and catalog identifiers. Keep full-page caches separate by shop, language and page. Exclude all [module endpoints](postman/prestashop.postman_collection.json) from shared caches. The same-origin POST bootstrap checks the shop and destination and returns a session-bound token. Subsequent requests require this token and the XMLHttpRequest header.
-
-On order confirmation, the module preserves current-URL form actions and removes the order key and cart ID from the address before loading the tracker. Reloading the cleaned URL follows PrestaShop’s normal redirect because the confirmation credentials are gone. On password-reset pages with credentials, the module leaves the URL and forms untouched, loads no tracker and sends no events. The reset link remains reloadable.
-
-Purchase requests use the cart ID and SHA-256 of `scope:cartId:secureKey`. Treat the proof as private. The module never puts the raw key in tab storage. Other page URLs or referrers with recognized credential parameter names suppress tracker loading. If links in the initial document contain credentials, the module disables automatic tracking for that page.
-
-A bounded queue holds 100 events in memory and checks for a late tracker every two seconds after five seconds of fast polling. With consent, a tab can hand off one unresolved tracker selection and one pending purchase request to the next page for up to five minutes. No other event payloads transfer. Server purchase deduplication is per shop, destination and order reference. Each signed-in, consented claim consumes up to ten credit slips and ten account or wishlist records.
+Purchases include `transaction_id` (order reference), `value`, `currency`, `tax`, `shipping`, `items` and, when available, `coupon` (comma-separated codes), `shipping_tier` (carrier) and `payment_type`. Cart and purchase value covers merchandise after cart rules, excluding tax, shipping and gift wrapping.
 
 ## Known limitations
 
-- Private AJAX requests run PrestaShop’s `FrontController::init()` like other storefront requests. Core may update the storefront cookie or cart during initialization. The module itself writes neither.
-- Events already queued inside the Hardal tracker retain the `userId` captured when queued, even if consent is revoked before the tracker flushes them.
-- Delivery is best effort. Closing a tab during a request, navigating before data resolves, a blocked tracker or a network failure can lose events. Serving a purchase or claiming a record consumes it even if tracking later fails.
-- Refunds and native account or wishlist events need a later signed-in, consented visit. Account and wishlist records expire after 30 minutes. Guest refunds are unsupported.
-- An email address typed as a search term can reach the tracker's automatic `page_view` URL even though the explicit search event is filtered. The URL and referrer credential filter checks parameter names only. A search term containing `token=private` or `key=private` also skips the explicit search event, but the full URL can still appear in automatic and commerce events.
-- Purge full-page caches after changing tenant, source or domain. Stale configuration may suppress tracking or load a previous domain.
-- Ambiguous cart deltas, hidden prices and selections before list resolution are skipped. Tab storage restrictions limit cross-page checkout deduplication and handoff. Purchase confirmation needs HTTPS and Web Crypto.
+- The module does not send `refund` in v1. Credit slips are created in the back office where no tracker runs. Send refunds via the Hardal API.
+- Login, registration and wishlist tracking require success signals on the current page. Standard redirects alone do not trigger them. The module saves no delayed records.
+- Items retain PrestaShop’s discounted unit prices. Cart rules and rounding differences can make the item sum differ from `value`. Rapid changes, split gift lines and overlapping delivery or payment updates can be missed or use stale totals.
+- An email entered as a search term can reach the automatic `page_view` URL even when the module skips `search`. Password pages and recognized credential URLs are excluded. Order confirmation removes the order key and cart ID before tracking, so reloading can redirect.
+- Delivery is best effort. The in-memory queue holds 100 events. Navigation, blockers or network failures can lose events, including purchases already marked as served. Confirmation tracking needs HTTPS and Web Crypto. Restored pages do not detect account switches by fingerprint.
+- Purge storefront and asset caches after changing the tenant, source or tracking domain.
 
 ## Development
 
-Use PHP 7.2.5–8.4 and Node.js 22. Run `bash scripts/verify.sh` for PHP lint, PHP fixtures, rendered browser tests, both JavaScript suites and ZIP validation. The standalone checks are `node tests/js/events.test.js` and `node tests/js/branch-name.test.mjs`.
+Run `bash scripts/verify.sh` with PHP 7.2.5–8.4 and Node.js 22 for lint, PHP fixtures, browser tests and ZIP validation.

@@ -11,7 +11,7 @@ const link = { tagName: 'A', parentNode: miniature };
 const granted = 'granted';
 const denied = 'denied';
 const account = { consent: granted, signedIn: true };
-const snapshot = b => b.requests.filter(r => r.route === 'snapshot' && r.data.scope !== 'cart');
+const snapshot = b => b.requests.filter(r => r.route === 'snapshot' && !r.data.bootstrap && r.data.scope !== 'cart');
 const privateCalls = b => b.requests.filter(r => r.data.consent);
 
 test('single async tracker and same-origin POST bootstrap precede all snapshots', async () => {
@@ -41,7 +41,7 @@ test('anonymous events work without consent or storage and with throwing getters
     const b = browser({ consent, blocked: consent === granted, config: { page: 'order' }, cart: cart(1) });
     await flush();
     assert.deepEqual(b.names(), ['begin_checkout']);
-    assert.equal(b.scriptsLoaded[0].attrs['data-consent'], consent || denied);
+    assert.equal(b.scriptsLoaded[0].attrs['data-consent'], consent);
     b.hide(false);
     assert.deepEqual(b.writes, []);
     assert.deepEqual(privateCalls(b), []);
@@ -78,23 +78,10 @@ test('psgdpr accepts only Hardal checkbox, CMP events revoke', async () => {
   assert.equal(b.state.status, denied);
   b.win.emit('cookieConsent', { detail: { accepted: true } });
   await flush();
+  assert.equal(b.state.status, granted);
+  assert.equal(b.identities.length, 2);
+  b.ps.emit('updateConsent', { accepted: false });
   assert.equal(b.state.status, denied);
-  assert.equal(b.identities.length, 1);
-});
-
-test('revocation drops pending identity and account/refund snapshots', async () => {
-  const id = deferred(), claims = deferred();
-  const b = browser({ ...account, respond(route, data) {
-    if (data.consent) return route === 'identity' ? id.promise : claims.promise;
-  } });
-  await flush();
-  assert.equal(privateCalls(b).length, 2);
-  b.consent(denied);
-  id.resolve({ ok: true, userId: 7 });
-  claims.resolve({ events: [{ name: 'refund', payload }] });
-  await flush();
-  assert.deepEqual(b.identities, []);
-  assert.deepEqual(b.hits, []);
 });
 
 test('late identify response cannot restore a revoked grant', async () => {
@@ -131,17 +118,6 @@ test('out-of-order grants and denials converge to latest choice', async () => {
     await flush();
     assert.equal(b.state.status, choice);
     assert.equal(b.identities.length, choice === granted ? 1 : 0);
-  }
-});
-
-test('claims only after signed-in grant and once per decision', async () => {
-  const claims = ['login', 'sign_up', 'refund', 'add_to_wishlist'].map(name => ({ name, payload }));
-  for (const options of [{ signedIn: true }, { consent: granted }, account]) {
-    const b = browser({ ...options, claims });
-    await flush();
-    b.timers.shift().fn();
-    await flush();
-    assert.deepEqual(b.names(), options === account ? claims.map(e => e.name) : []);
   }
 });
 
@@ -200,6 +176,22 @@ test('search and synchronous exact-combination click, Classic and Hummingbird qu
   assert.deepEqual(email.names(), ['view_item_list']);
 });
 
+test('late tracker drains both quick views after the list exactly once', async () => {
+  for (const consent of [denied, granted]) {
+    const b = browser({ config: listing, consent, late: true });
+    await flush();
+    for (let i = 0; i < 2; i++) {
+      b.ps.emit('clickQuickView', miniature);
+      await flush();
+    }
+    b.load();
+    await flush();
+    b.hide(false);
+    assert.deepEqual(b.names(), ['view_item_list', 'select_item', 'select_item']);
+    assert.equal(b.store.size, 0);
+  }
+});
+
 test('stale and empty lists never overwrite the current selection', async () => {
   const slow = deferred();
   const b = browser({ config: listing, respond(route, data) {
@@ -250,6 +242,15 @@ test('only one pending selection transfers, only after consent, never other queu
     assert.deepEqual(next.names(), consent === granted ? ['select_item'] : []);
     assert.equal(next.store.size, 0);
     if (consent !== granted) assert.deepEqual(b.writes, []);
+  }
+});
+
+test('password pages and credential URLs never start tracking', async () => {
+  for (const options of [{ config: { page: 'password' } }, { config: { page: 'password-reset' } },
+    { path: '?access_token=x' }, { path: '#key=x' }, { referrer: 'https://shop.example/?password=x' }]) {
+    const b = browser(options);
+    await flush();
+    assert.deepEqual([b.requests, b.scriptsLoaded, b.writes], [[], [], []]);
   }
 });
 
@@ -397,20 +398,6 @@ test('new CMP denial during bfcache bootstrap beats stale saved grant', async ()
   assert.equal(b.identities.length, 1);
 });
 
-test('token expiry invalidates outstanding identity and does not replay a stale claim', async () => {
-  const wait = deferred();
-  const b = browser({ ...account, respond(route, data) {
-    if (route === 'identity') return wait.promise;
-    if (route === 'authevent' && data.consent) return { error: 'token' };
-  } });
-  await flush();
-  wait.resolve({ ok: true, userId: 8 });
-  await flush();
-  assert.equal(b.requests.filter(r => r.data.bootstrap).length, 2);
-  assert.equal(privateCalls(b).length, 2);
-  assert.deepEqual(b.identities, []);
-});
-
 test('anonymous checkout step redirects and reloads suppress duplicate starts', async () => {
   const config = { page: 'order' };
   const redirected = browser({ config, cart: cart(1), path: 'order', referrer: 'https://shop.example/order?step=1' });
@@ -425,12 +412,12 @@ test('failed cart snapshot can retry the same shipping choice with refreshed pri
   await flush();
   const carrier = { name: 'delivery_option[2]', value: '3,', labels: [{ querySelector: () => ({ textContent: 'Fast' }) }] };
   b.doc.emit('change', { target: carrier });
-  b.ps.emit('updatedDeliveryForm');
+  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === carrier }] });
   await flush();
   assert.deepEqual(b.hits, []);
   b.state.cart = cart(2);
   b.doc.emit('change', { target: carrier });
-  b.ps.emit('updatedDeliveryForm');
+  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === carrier }] });
   await flush();
   assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info']);
   assert.equal(b.hits[1][1].value, 2.47);
@@ -466,7 +453,7 @@ test('Postman uses private POST requests and every controller inherits no-store 
     const source = readFileSync(__dirname + '/../../hardalanalytics/controllers/front/' + route + '.php', 'utf8');
     assert.match(source, /extends HardalAjaxController/);
   }
-  assert.deepEqual([...routes].sort(), ['authevent', 'identity', 'snapshot']);
+  assert.deepEqual([...routes].sort(), ['identity', 'snapshot']);
   const controller = readFileSync(__dirname + '/../../hardalanalytics/classes/HardalAjaxController.php', 'utf8');
   assert.match(controller, /header\('Cache-Control: private, no-store/);
 });
@@ -493,19 +480,41 @@ test('latest snapshot reconciles both overlapping product changes once', async (
   assert.deepEqual(b.hits.map(([name, p]) => [name, p.items[0].item_id]), [['add_to_cart', 'RED'], ['add_to_cart', 'BLUE']]);
 });
 
-test('generic CMP acceptance never grants analytics', async () => {
-  const b = browser({ signedIn: true });
+test('unknown leaves Virgo untouched, including a returning grant', async () => {
+  for (const consent of [undefined, 'unknown', true, 'accepted', () => { throw Error(); }]) {
+    const b = browser({ signedIn: true, consent, config: { page: 'order' }, cart: cart(1) });
+    await flush();
+    assert.equal('data-consent' in b.scriptsLoaded[0].attrs, false);
+    b.state.status = granted;
+    b.timers.shift().fn();
+    await flush();
+    assert.deepEqual([b.signals, b.writes, b.identities, privateCalls(b)], [[], [], [], []]);
+    assert.equal(b.state.status, granted);
+  }
+});
+
+test('only the literal granted string grants through hrd.consent', async () => {
+  for (const value of [true, 'accept', 'allow', 'GRANTED', granted]) {
+    const b = browser({ signedIn: true });
+    await flush();
+    await b.win.hrd.consent(value);
+    await flush();
+    assert.deepEqual(b.signals, [value === granted ? granted : denied]);
+    assert.equal(b.identities.length, Number(value === granted));
+  }
+});
+
+test('only explicit storefront success signals send account events once', async () => {
+  const b = browser(account);
   await flush();
-  b.win.emit('cookieConsent', { detail: { accepted: true } });
-  b.doc.emit('cookieConsent', { detail: true });
-  b.ps.emit('cookieConsent', { consent: granted });
-  b.ps.emit('updateConsent', true);
-  await flush();
-  assert.equal(b.state.status, denied);
-  assert.deepEqual(privateCalls(b), []);
-  b.doc.emit('cookieConsent', { detail: { analytics: true } });
-  await flush();
-  assert.equal(b.identities.length, 1);
+  assert.deepEqual(b.names(), []);
+  for (const name of ['login', 'sign_up']) {
+    b.ps.emit(name, { success: false });
+    assert.equal(b.names().includes(name), false);
+    b.ps.emit(name);
+    b.ps.emit(name);
+  }
+  assert.deepEqual(b.hits, [['login', { method: 'PrestaShop' }], ['sign_up', { method: 'PrestaShop' }]]);
 });
 
 test('duplicate grants during settlement and after success share one decision', async () => {
@@ -519,11 +528,11 @@ test('duplicate grants during settlement and after success share one decision', 
   b.consent(granted);
   await flush();
   assert.deepEqual(b.signals, [granted]);
-  assert.equal(privateCalls(b).length, 2);
+  assert.equal(privateCalls(b).length, 1);
   assert.equal(b.identities.length, 1);
 });
 
-test('optimistic tracker status cannot authorize identity or claims before success', async () => {
+test('optimistic tracker status cannot authorize identity before success', async () => {
   for (const success of [true, false]) {
     const wait = deferred();
     const b = browser({ ...account, signal: () => wait.promise });
@@ -535,21 +544,8 @@ test('optimistic tracker status cannot authorize identity or claims before succe
     await flush();
     b.timers.shift().fn();
     await flush();
-    assert.equal(privateCalls(b).length, success ? 2 : 0);
+    assert.equal(privateCalls(b).length, success ? 1 : 0);
   }
-});
-
-test('unchanged gift cancels in either direction and ambiguous repricing is skipped', async () => {
-  const split = { ...cart(2), keys: ['3:7:0', '3:7:0'], payload: { ...payload, items: [{ ...product, price: 0 }, product] } };
-  const gift = { ...cart(1), payload: { ...payload, value: 0, items: [split.payload.items[0]] } };
-  const b = browser({ cart: gift });
-  await flush();
-  for (const next of [split, gift, { ...split, payload: { ...payload, items: [product, { ...product, price: 2 }] } }]) {
-    b.state.cart = next;
-    b.ps.emit('updateCart', { resp: { id_product: 3, id_product_attribute: 7, quantity: next.keys.length } });
-    await flush();
-  }
-  assert.deepEqual(b.hits.map(([name, p]) => [name, p.value]), [['add_to_cart', product.price], ['remove_from_cart', product.price]]);
 });
 
 test('delivery and payment refresh merchandise and coupon before sending', async () => {
@@ -559,7 +555,7 @@ test('delivery and payment refresh merchandise and coupon before sending', async
   b.state.cart = cart(2);
   b.state.cart.payload.coupon = 'FAST';
   b.doc.emit('change', { target: carrier });
-  b.ps.emit('updatedDeliveryForm');
+  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === carrier }] });
   await flush();
   b.state.cart = cart(3);
   b.doc.emit('change', { target: { name: 'payment-option', id: 'card', labels: [{ textContent: 'Card' }] } });

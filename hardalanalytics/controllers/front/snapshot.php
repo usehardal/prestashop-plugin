@@ -8,6 +8,11 @@ require_once dirname(__DIR__, 2) . '/classes/HardalAjaxController.php';
 
 class HardalanalyticsSnapshotModuleFrontController extends HardalAjaxController
 {
+    protected function allowsBootstrap()
+    {
+        return true;
+    }
+
     protected function responseBody()
     {
         $scope = $this->input('scope');

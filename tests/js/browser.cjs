@@ -35,7 +35,7 @@ function location(href) {
 }
 function browser(options = {}) {
   const config = {
-    authUrl: '/authevent', identityUrl: '/identity', snapshotUrl: '/snapshot',
+    identityUrl: '/identity', snapshotUrl: '/snapshot',
     scope: 'shop', moduleId: 19, page: 'index', ...options.config,
   };
   const tag = element({ 'data-tenant-id': 'tenant', 'data-source-id': 'source', 'data-auto-track': 'true', 'data-spa': 'true' });
@@ -64,7 +64,7 @@ function browser(options = {}) {
   ps.on = ps.addEventListener;
   function load() {
     const script = scriptsLoaded[0];
-    state.status = script.attrs['data-consent'];
+    state.status = script.attrs['data-consent'] || 'unknown';
     win.hrd = {
       consentStatus: () => ({ data: { consent: state.status } }),
       consent(value) {
@@ -88,7 +88,7 @@ function browser(options = {}) {
     crypto: { subtle: { digest: async (_, data) => createHash('sha256').update(data).digest() } },
     performance: { getEntriesByType: () => [{ type: options.navigation || 'navigate' }] },
     setTimeout(fn, ms) { timers.push({ fn, ms }); },
-    get localStorage() { throw Error('blocked'); },
+    localStorage: { setItem(key) { writes.push(key); }, removeItem(key) { writes.push(key); } },
     get sessionStorage() {
       if (options.blocked) throw Error('blocked');
       return {
@@ -110,7 +110,6 @@ function browser(options = {}) {
       if (!result) {
         if (data.bootstrap) result = { ok: true, token: 'session', signedIn: !!options.signedIn };
         else if (route === 'identity') result = { ok: true, userId: '7', traits: { phone: '+1 234' } };
-        else if (route === 'authevent') result = { ok: true, events: options.claims || [] };
         else if (data.scope === 'cart') result = state.cart;
         else if (data.scope === 'purchase') result = { ok: true, payload: { ...payload, transaction_id: 'REF' } };
         else if (data.scope === 'list') result = { ok: true, productKeys: ['3:7'], payload: {

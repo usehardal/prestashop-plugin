@@ -26,11 +26,6 @@ class HardalCatalogMapper
         $this->precision = max(0, min(6, (int) $precision));
     }
 
-    public function scale()
-    {
-        return 10 ** $this->precision;
-    }
-
     /**
      * @param array<string, mixed> $row
      *
@@ -54,8 +49,6 @@ class HardalCatalogMapper
             return null;
         }
 
-        $reference = $this->reference($row);
-        $price = $this->money($unit);
         $item = [
             'item_id' => $itemId,
             'item_name' => $name,
@@ -63,33 +56,7 @@ class HardalCatalogMapper
             'item_category' => $this->text(isset($row['category_name']) ? $row['category_name'] : (isset($row['category']) ? $row['category'] : '')),
         ];
 
-        $category2 = $this->text(isset($row['category2']) ? $row['category2'] : (isset($row['item_category2']) ? $row['item_category2'] : ''));
-        $category3 = $this->text(isset($row['category3']) ? $row['category3'] : (isset($row['item_category3']) ? $row['item_category3'] : ''));
-        if ($category2 !== '') {
-            $item['item_category2'] = $category2;
-        }
-        if ($category3 !== '') {
-            $item['item_category3'] = $category3;
-        }
-
-        $variant = $this->variantText(isset($row['variant']) ? $row['variant'] : (isset($row['attributes_small']) ? $row['attributes_small'] : (isset($row['attributes']) ? $row['attributes'] : '')));
-        if ($variant !== '') {
-            $item['item_variant'] = $variant;
-        }
-        if ($reference !== '') {
-            $item['item_sku'] = $reference;
-        }
-
-        $url = $this->text(isset($row['url']) ? $row['url'] : (isset($row['item_url']) ? $row['item_url'] : (isset($row['canonical_url']) ? $row['canonical_url'] : '')));
-        if ($url !== '' && (strpos($url, 'http://') === 0 || strpos($url, 'https://') === 0 || strpos($url, '/') === 0)) {
-            $item['item_url'] = $url;
-        }
-
-        $item['price'] = $price;
-        $discount = $this->discount($row, $price);
-        if ($discount !== null) {
-            $item['discount'] = $discount;
-        }
+        $item['price'] = $this->money($unit);
         $item['quantity'] = $quantity;
 
         if (array_key_exists('index', $row) && is_numeric($row['index'])) {
@@ -113,15 +80,15 @@ class HardalCatalogMapper
 
         $attribute = $this->attributeId($row);
         if ($attribute > 0) {
-            return 'combination:' . $attribute;
+            return (string) $attribute;
         }
 
         if (isset($row['id_product']) && (string) $row['id_product'] !== '') {
-            return 'product:' . $row['id_product'];
+            return (string) $row['id_product'];
         }
 
         if (isset($row['product_id']) && (string) $row['product_id'] !== '') {
-            return 'product:' . $row['product_id'];
+            return (string) $row['product_id'];
         }
 
         return '';
@@ -189,80 +156,6 @@ class HardalCatalogMapper
 
     /**
      * @param array<string, mixed> $row
-     *
-     * @return float|null
-     */
-    public function discount(array $row, $price)
-    {
-        if (array_key_exists('discount', $row)) {
-            $explicit = $this->numeric($row['discount']);
-            if ($explicit !== null) {
-                $explicit = $this->money($explicit);
-
-                return $explicit > 0 ? $explicit : null;
-            }
-        }
-
-        $regular = null;
-        foreach (['regular_price_tax_excl', 'price_without_reduction_without_tax', 'original_price_tax_excl'] as $key) {
-            if (!array_key_exists($key, $row)) {
-                continue;
-            }
-            $regular = $this->numeric($row[$key]);
-            if ($regular !== null) {
-                break;
-            }
-        }
-
-        if ($regular === null) {
-            return null;
-        }
-
-        $discount = $this->money($regular - (float) $price);
-
-        return $discount > 0 ? $discount : null;
-    }
-
-    /**
-     * @param mixed $value
-     */
-    public function variantText($value)
-    {
-        if (is_string($value)) {
-            return $this->text($value);
-        }
-        if (!is_array($value)) {
-            return '';
-        }
-
-        $parts = [];
-        foreach ($value as $entry) {
-            if (is_string($entry)) {
-                $entry = $this->text($entry);
-                if ($entry !== '') {
-                    $parts[] = $entry;
-                }
-                continue;
-            }
-            if (!is_array($entry)) {
-                continue;
-            }
-            $group = $this->text(isset($entry['group']) ? $entry['group'] : '');
-            $name = $this->text(isset($entry['value']) ? $entry['value'] : (isset($entry['name']) ? $entry['name'] : ''));
-            if ($group !== '' && $name !== '' && $group !== $name) {
-                $parts[] = $group . ': ' . $name;
-            } elseif ($name !== '') {
-                $parts[] = $name;
-            } elseif ($group !== '') {
-                $parts[] = $group;
-            }
-        }
-
-        return implode(', ', $parts);
-    }
-
-    /**
-     * @param array<string, mixed> $row
      */
     public function quantity(array $row)
     {
@@ -309,6 +202,6 @@ class HardalCatalogMapper
 
     public function money($amount)
     {
-        return round((float) $amount, $this->precision);
+        return (float) Tools::ps_round((float) $amount, $this->precision);
     }
 }

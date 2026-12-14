@@ -50,7 +50,6 @@ trait HardalProducts
                 return null;
             }
             $row['price_tax_excl'] = $this->cartUnitPriceExclTax($line);
-            $row['regular_price_tax_excl'] = $line['price_without_reduction_without_tax'] ?? null;
         }
 
         return $this->builder()->addToCart($this->currencyIso(), $row, (int) $quantity);
@@ -115,24 +114,9 @@ trait HardalProducts
             return null;
         }
 
-        $regular = Product::getPriceStatic(
-            $idProduct,
-            false,
-            $idProductAttribute > 0 ? $idProductAttribute : null,
-            6,
-            null,
-            false,
-            false,
-            $quantity,
-            false,
-            null,
-            $cartId
-        );
         $category = $this->categoryName($product);
         $brand = $this->brandName($product);
-        $extra = $this->extraCategoryNames($product, (int) (isset($product->id_category_default) ? $product->id_category_default : 0));
-
-        $row = [
+        return [
             'id_product' => $idProduct,
             'id_product_attribute' => $idProductAttribute,
             'reference' => $reference,
@@ -140,17 +124,8 @@ trait HardalProducts
             'price_tax_excl' => (float) $price,
             'quantity' => $quantity,
             'category_name' => $category,
-            'category2' => $extra[0],
-            'category3' => $extra[1],
             'manufacturer_name' => $brand,
-            'variant' => $this->variantFor($idProduct, $idProductAttribute),
-            'url' => $this->productUrl($idProduct, $idProductAttribute),
         ];
-        if (is_numeric($regular)) {
-            $row['regular_price_tax_excl'] = (float) $regular;
-        }
-
-        return $row;
     }
 
     private function visibleCategory($category)
@@ -239,91 +214,6 @@ trait HardalProducts
         }
 
         return trim((string) $name);
-    }
-
-    private function extraCategoryNames($product, $defaultId)
-    {
-        $ids = (is_object($product) && method_exists($product, 'getCategories')) ? $product->getCategories() : [];
-        if (!is_array($ids)) {
-            return ['', ''];
-        }
-        $names = [];
-        $langId = isset($this->context->language->id) ? (int) $this->context->language->id : null;
-        foreach ($ids as $id) {
-            $id = (int) $id;
-            if ($id < 1 || $id === (int) $defaultId || !class_exists('Category')) {
-                continue;
-            }
-            $category = new Category($id, $langId);
-            if (!$this->visibleCategory($category)) {
-                continue;
-            }
-            $name = $this->localizedName(isset($category->name) ? $category->name : '');
-            if ($name !== '') {
-                $names[] = $name;
-            }
-            if (count($names) === 2) {
-                break;
-            }
-        }
-
-        return [
-            isset($names[0]) ? $names[0] : '',
-            isset($names[1]) ? $names[1] : '',
-        ];
-    }
-
-    private function variantFor($idProduct, $idProductAttribute)
-    {
-        $idProductAttribute = (int) $idProductAttribute;
-        if ($idProductAttribute < 1 || !class_exists('Product') || !method_exists('Product', 'getAttributesParams')) {
-            return '';
-        }
-        $params = Product::getAttributesParams((int) $idProduct, $idProductAttribute);
-        if (!is_array($params)) {
-            return '';
-        }
-
-        return (new HardalCatalogMapper())->variantText($params);
-    }
-
-    private function productUrl($idProduct, $idProductAttribute)
-    {
-        $idProduct = (int) $idProduct;
-        if ($idProduct < 1) {
-            return '';
-        }
-        $link = isset($this->context->link) ? $this->context->link : null;
-        if (!is_object($link) || !method_exists($link, 'getProductLink')) {
-            return '';
-        }
-        $url = $link->getProductLink(
-            $idProduct,
-            null,
-            null,
-            null,
-            isset($this->context->language->id) ? (int) $this->context->language->id : null,
-            null,
-            (int) $idProductAttribute > 0 ? (int) $idProductAttribute : null
-        );
-
-        if (!is_string($url)) {
-            return '';
-        }
-        // Keep routing identifiers on shops without friendly URLs.
-        $base = preg_split('/[?#]/', $url, 2)[0];
-        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
-        $route = [];
-        foreach (['id_product', 'id_product_attribute'] as $field) {
-            if (isset($query[$field]) && is_numeric($query[$field])) {
-                $route[$field] = (int) $query[$field];
-            }
-        }
-        if (($query['controller'] ?? '') === 'product') {
-            $route['controller'] = 'product';
-        }
-
-        return $base . ($route ? '?' . http_build_query($route) : '');
     }
 
     private function parseProductPairs($encoded)

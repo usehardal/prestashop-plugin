@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Hardal PrestaShop storefront",
-    "description": "Local HTTPS shop only. Set scope from the public module config. Bootstrap first and reuse the same storefront session. Claim and purchase consume test records. Use only test orders, with a cart-specific proof from a local test confirmation.",
+    "description": "Use a local HTTPS shop and test orders. Set scope from the public module config. Bootstrap first and reuse the storefront session. Serving a purchase consumes its deduplication record. Use the proof from a local test confirmation.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -27,7 +27,7 @@
       "name": "Bootstrap current session",
       "request": {
         "method": "POST",
-        "url": "{{base}}/authevent?ajax=1",
+        "url": "{{base}}/snapshot?ajax=1",
         "header": [
           {
             "key": "X-Requested-With",
@@ -249,33 +249,6 @@
       "request": {
         "method": "POST",
         "url": "{{base}}/identity?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{token}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "consent",
-              "value": "granted",
-              "type": "text"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Claim signed-in account events and refunds with analytics consent",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/authevent?ajax=1",
         "header": [
           {
             "key": "X-Requested-With",

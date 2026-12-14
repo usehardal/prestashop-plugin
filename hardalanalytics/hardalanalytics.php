@@ -23,21 +23,16 @@ require_once __DIR__ . '/classes/HardalConfiguration.php';
 require_once __DIR__ . '/classes/HardalProducts.php';
 require_once __DIR__ . '/classes/HardalAccount.php';
 require_once __DIR__ . '/classes/HardalBasket.php';
-require_once __DIR__ . '/classes/HardalRefunds.php';
 require_once __DIR__ . '/classes/HardalRecords.php';
 
 class Hardalanalytics extends Module
 {
-    use HardalConfiguration, HardalProducts, HardalAccount, HardalBasket, HardalRefunds, HardalRecords;
+    use HardalConfiguration, HardalProducts, HardalAccount, HardalBasket, HardalRecords;
 
     private const HOOKS = [
         'displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent',
-        'actionAuthentication', 'actionCustomerAccountAdd', 'actionWishlistAddProduct', 'actionObjectOrderSlipAddAfter',
     ];
     private const LIST_LIMIT = 48;
-
-    private const CLAIM_LIMIT = 10;
-    private const ACCOUNT_SECONDS = 1800;
 
     public const KEY_DOMAIN = 'HARDALANALYTICS_TRACKING_DOMAIN';
     public const KEY_TENANT = 'HARDALANALYTICS_TENANT_ID';
@@ -163,7 +158,7 @@ class Hardalanalytics extends Module
 
     private function uninstallHardal()
     {
-        $deleted = Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_purchase`, `' . _DB_PREFIX_ . 'hardal_account`, `' . _DB_PREFIX_ . 'hardal_refund`');
+        $deleted = Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_purchase`');
         foreach (self::configurationKeys() as $key) {
             if (!Configuration::deleteByName($key)) {
                 $deleted = false;
@@ -446,7 +441,6 @@ class Hardalanalytics extends Module
             'attribute' => $page === 'product' ? (int) Tools::getValue('id_product_attribute') : 0,
             'snapshotUrl' => $this->snapshotUrl(),
             'identityUrl' => $identify ? $this->moduleUrl('identity') : '',
-            'authUrl' => $this->moduleUrl('authevent'),
             'identify' => $identify,
             'list' => $list,
         ];

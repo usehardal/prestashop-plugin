@@ -8,13 +8,13 @@ $events = new HardalEventPayloadBuilder($mapper);
 $sku = $mapper->itemId(['id_product' => 3, 'reference' => 'SKU-3']);
 check($sku === 'SKU-3', 'item_id uses the reference when it is present');
 $fallbackId = $mapper->itemId(['id_product' => 3, 'reference' => '  ']);
-check($fallbackId === 'product:3', 'item_id falls back to the product id');
+check($fallbackId === '3', 'item_id falls back to the product id');
 $combinationId = $mapper->itemId(['id_product' => 3, 'id_product_attribute' => 9, 'reference' => '']);
-check($combinationId === 'combination:9', 'without a reference, item_id is the combination id');
+check($combinationId === '9', 'without a reference, item_id is the combination id');
 $referenceWins = $mapper->itemId(['id_product' => 3, 'id_product_attribute' => 9, 'reference' => 'SKU-3-M']);
 check($referenceWins === 'SKU-3-M', 'a reference wins over the combination id');
 $orderRef = $mapper->itemId(['product_id' => 9, 'product_reference' => '']);
-check($orderRef === 'product:9' && $orderRef !== $combinationId, 'order rows without a reference use product_id');
+check($orderRef === '9', 'order rows without a reference use product_id');
 
 $unit = $mapper->unitPriceExclTax([
     'price_with_reduction_without_tax' => 10,
@@ -54,7 +54,6 @@ check_eq($view, [
         'item_name' => 'Hat',
         'item_brand' => 'Hardal',
         'item_category' => 'Accessories',
-        'item_sku' => 'SKU-3',
         'price' => 10.0,
         'quantity' => 1,
     ]],
@@ -68,7 +67,7 @@ $viewId = $events->viewItem('EUR', [
     'category_name' => 'Kitchen',
     'manufacturer_name' => '',
 ]);
-check($viewId['items'][0]['item_id'] === 'product:8', 'view_item without a reference uses the product id');
+check($viewId['items'][0]['item_id'] === '8', 'view_item without a reference uses the product id');
 check($viewId['items'][0]['quantity'] === 1, 'view_item quantity stays 1');
 check(abs($viewId['value'] - 5.5) < 0.001, 'view_item value is the unit price');
 
@@ -112,7 +111,7 @@ $checkout = $events->beginCheckout('EUR', [
 ]);
 check_eq($checkout['value'], 25.5, 'begin_checkout value is the items subtotal without shipping or tax');
 check_eq($checkout['items'][0]['quantity'], 2, 'begin_checkout keeps the cart quantity');
-check_eq($checkout['items'][1]['item_id'], 'product:5', 'begin_checkout falls back to the product id');
+check_eq($checkout['items'][1]['item_id'], '5', 'begin_checkout falls back to the product id');
 check_eq($checkout['items'][0]['price'], 10.0, 'begin_checkout item price excludes tax');
 check(!array_key_exists('shipping', $checkout) && !array_key_exists('tax', $checkout), 'begin_checkout omits shipping and tax');
 
@@ -218,21 +217,10 @@ $full = $mapper->item([
     'quantity' => 1,
 ], 1);
 check_eq($full['item_id'], 'SKU-3-M', 'full item keeps the reference as item_id');
-check_eq($full['item_sku'], 'SKU-3-M', 'full item includes item_sku');
-check_eq($full['item_category2'], 'Hats', 'item_category2 is included when present');
-check_eq($full['item_category3'], 'Summer', 'item_category3 is included when present');
-check_eq($full['item_variant'], 'Size: M', 'item_variant uses group and value');
-check_eq($full['item_url'], 'https://shop.example/hat', 'item_url is included');
-check_eq($full['discount'], 2.0, 'discount is the tax-excluded unit discount');
+check_eq(array_keys($full), ['item_id', 'item_name', 'item_brand', 'item_category', 'price', 'quantity', 'index'],
+    'only standard v1 fields leave the mapper');
 check_eq($full['price'], 8.0, 'price is the discounted tax-excluded unit');
 check_eq($full['index'], 0, 'list index 0 is kept');
-check(!isset($mapper->item([
-    'id_product' => 1,
-    'reference' => 'SKU',
-    'name' => 'Hat',
-    'price_tax_excl' => 10,
-    'regular_price_tax_excl' => 10,
-], 1)['discount']), 'a zero discount is omitted');
 
 $list = $events->viewItemList('category-4', 'Clothes', [
     [

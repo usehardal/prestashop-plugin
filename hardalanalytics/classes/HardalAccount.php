@@ -6,29 +6,6 @@ if (!defined('_PS_VERSION_')) {
 
 trait HardalAccount
 {
-    public function hookActionAuthentication($params)
-    {
-        $this->rememberAuthEvent('login');
-    }
-
-    public function hookActionCustomerAccountAdd($params)
-    {
-        if (empty($params['newCustomer']->is_guest)) {
-            $this->rememberAuthEvent('sign_up');
-        }
-    }
-
-    private $registered = false;
-
-    private function rememberAuthEvent($event)
-    {
-        if ($event === 'login' && $this->registered) {
-            return;
-        }
-        $this->registered = $event === 'sign_up';
-        $this->remember($event);
-    }
-
     public function buildIdentity()
     {
         if (!$this->shouldOutput() || !$this->identifyEnabled() || !$this->signedIn()) {
@@ -119,14 +96,5 @@ trait HardalAccount
         $country = new Country((int) $address->id_country, $langId);
 
         return strtoupper((string) ($country->iso_code ?? ''));
-    }
-
-    public function hookActionWishlistAddProduct($params)
-    {
-        if (!$this->shouldOutput() || empty($params['customerId']) || empty($params['idProduct'])
-            || (int) $params['customerId'] !== (int) ($this->context->customer->id ?? 0)) {
-            return;
-        }
-        $this->remember('add_to_wishlist', $params['idProduct'], $params['idProductAttribute'] ?? 0);
     }
 }

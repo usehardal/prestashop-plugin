@@ -1,19 +1,11 @@
 window.HardalConsent = function (win, config, post, changed) {
   function normalizeConsent(value) {
-    if (value === true || value === 'accept' || value === 'accepted' || value === 'allow' || value === 'granted') {
-      return 'granted';
-    }
-    if (value === false || value === 'deny' || value === 'rejected' || value === 'reject' || value === 'denied') {
-      return 'denied';
-    }
-    return null;
-  }
-
-  function cmp(value) {
-    if (!value || typeof value !== 'object') return;
-    if (value.analytics_storage != null) return consent(value.analytics_storage);
-    if (value.analytics != null) return consent(value.analytics);
-    return cmp(value.detail || value.consent);
+    if (value === 'granted' || value === 'denied') return value;
+    if (!value || typeof value !== 'object') return null;
+    var analytics = value.analytics_storage != null ? value.analytics_storage : value.analytics;
+    if (analytics == null && typeof value.accepted === 'boolean') analytics = value.accepted;
+    if (typeof analytics === 'boolean') return analytics ? 'granted' : 'denied';
+    return normalizeConsent(analytics != null ? analytics : value.detail || value.consent);
   }
 
   function confirmed() {
@@ -52,21 +44,15 @@ window.HardalConsent = function (win, config, post, changed) {
     return clean;
   }
 
-  function savedConsent(win) {
+  function savedConsent(win, liveOnly) {
     try {
       var value = win.hardalAnalyticsConsent;
-      return normalizeConsent(typeof value === 'function' ? value() : value);
-    } catch (error) { return 'denied'; }
+      if (typeof value === 'function') return normalizeConsent(value());
+      return liveOnly ? null : normalizeConsent(value);
+    } catch (error) { return null; }
   }
 
-  function liveConsent() {
-    try {
-      if (typeof win.hardalAnalyticsConsent === 'function') return savedConsent(win) || 'denied';
-    } catch (error) {}
-    return 'denied';
-  }
-
-  var decision = savedConsent(win) || 'denied';
+  var decision = savedConsent(win);
   var version = 1;
   var applied = 0;
   var successful = 0;
@@ -103,14 +89,16 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   function sync() {
-    if (!win.hrd) return;
+    if (!win.hrd || (!active && decision === 'granted')) return;
     if (!original && typeof win.hrd.consent === 'function') {
       tracker = win.hrd;
       original = tracker.consent.bind(tracker);
-      tracker.consent = consent;
+      tracker.consent = function (value) {
+        return consent(value === 'granted' ? 'granted' : 'denied');
+      };
     }
     var stamp = version;
-    if (original && retrying !== stamp && (applied !== stamp ||
+    if (decision && original && retrying !== stamp && (applied !== stamp ||
         (successful === stamp && readConsent(tracker) !== decision))) {
       successful = 0;
       applied = stamp;
@@ -141,7 +129,7 @@ window.HardalConsent = function (win, config, post, changed) {
 
   function allowed() {
     if (!active) return false;
-    if (!win.hrd || !win.hrd.consentStatus) return true;
+    if (!decision || !win.hrd || !win.hrd.consentStatus) return true;
     return readConsent(win.hrd) === decision;
   }
 
@@ -164,34 +152,33 @@ window.HardalConsent = function (win, config, post, changed) {
     ['tenant-id', 'source-id', 'auto-track', 'spa'].forEach(function (name) {
       script.setAttribute('data-' + name, tag.getAttribute('data-' + name));
     });
-    script.setAttribute('data-consent', decision);
+    if (decision) script.setAttribute('data-consent', decision);
     script.src = tag.dataset.src;
     script.onload = sync;
     win.document.head.appendChild(script);
   }
 
   [win, win.document].forEach(function (target) {
-    target.addEventListener('cookieConsent', cmp);
+    target.addEventListener('cookieConsent', consent);
+    target.addEventListener('updateConsent', consent);
   });
   win.document.addEventListener('change', function (event) {
     if (config.moduleId && event.target.id === 'psgdpr_consent_checkbox_' + config.moduleId) {
-      consent(event.target.checked);
+      consent(event.target.checked ? 'granted' : 'denied');
     }
   });
   return {
     consent, insert, sync, identify, allowed, granted,
-    cmp, confirmed,
     version: function () { return version; },
     pause: function (restore) {
       active = false;
       version++;
-      // Only an expired session needs to clear the tracker's previous user.
-      consent(restore ? liveConsent() : 'denied');
+      if (restore) consent(savedConsent(win, true));
       recheck = !restore;
     },
     resume: function () {
       active = true;
-      if (recheck) consent(liveConsent());
+      if (recheck) consent(savedConsent(win, true));
       sync();
     },
   };

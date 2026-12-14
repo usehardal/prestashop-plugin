@@ -7,7 +7,7 @@ async function run() {
   assert.deepEqual(cases.map(c => c.event), ['view_item', 'view_item', 'view_item', 'view_cart', 'begin_checkout']);
   for (const { session, config, event, params, response } of cases) {
     const page = browser({ config, respond(route, data) {
-      if (route === 'authevent' && data.scope_id === config.scope) return session;
+      if (route === 'snapshot' && data.scope_id === config.scope) return session;
       if (route === 'snapshot' && JSON.stringify(data) === JSON.stringify(params)) return response;
       return { ok: false };
     } });

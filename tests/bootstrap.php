@@ -183,6 +183,17 @@ class Tools
     public static $values = [];
     public static $submitted = [];
 
+    public static function ps_round($value, $precision)
+    {
+        if ((Configuration::$store['PS_PRICE_ROUND_MODE'] ?? 2) === 1) {
+            $scale = 10 ** $precision;
+
+            return floor(round($value * $scale, 8)) / $scale;
+        }
+
+        return round($value, $precision);
+    }
+
     public static function getValue($key, $default = false)
     {
         return array_key_exists($key, self::$values) ? self::$values[$key] : $default;
@@ -238,13 +249,6 @@ class Link
     {
         return 'index.php?controller=' . $controller;
     }
-
-    public function getProductLink($id, $rewrite = null, $category = null, $ean13 = null, $idLang = null, $idShop = null, $idProductAttribute = null)
-    {
-        $attribute = (int) $idProductAttribute;
-
-        return 'https://shop.example/product/' . (int) $id . ($attribute > 0 ? '/' . $attribute : '') . '?key=private#email';
-    }
 }
 
 class HelperForm
@@ -282,7 +286,6 @@ class Validate
 class Product
 {
     public $active = true;
-    public $categories = [];
     public static $fixtures = [];
     public static $prices = [];
     public $id;
@@ -320,18 +323,6 @@ class Product
     public static function getDefaultAttribute($idProduct)
     {
         return self::$defaults[$idProduct] ?? 0;
-    }
-
-    public function getCategories()
-    {
-        return isset($this->categories) && is_array($this->categories) ? $this->categories : [];
-    }
-
-    public static function getAttributesParams($idProduct, $idAttribute)
-    {
-        $key = (int) $idProduct . ':' . (int) $idAttribute;
-
-        return isset(self::$attributes[$key]) ? self::$attributes[$key] : [];
     }
 
     public static $priceCarts = [];
@@ -509,8 +500,20 @@ class Currency
     }
 }
 
+class Carrier
+{
+    public $name;
+
+    public function __construct($id)
+    {
+        $this->name = $id === 5 ? 'Express' : '';
+    }
+}
+
 class Order
 {
+    public $id_carrier;
+    public $payment;
     public static $siblings = [];
     public $current_state = 1;
 

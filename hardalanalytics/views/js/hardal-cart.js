@@ -3,7 +3,6 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   var previous;
   var hints = {};
   var revision = 0;
-  var pending = [];
   var carrier;
   var choices = {};
   var initial = impressions && (config.page === 'order' || config.page === 'cart');
@@ -15,8 +14,8 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   }
 
   function line(body, key) {
-    var items = body.empty ? [] : body.payload.items.filter(function (_, i) { return body.keys[i] === key; });
-    return { items, quantity: items.reduce(function (total, item) { return total + item.quantity; }, 0) };
+    var index = body.empty ? -1 : body.keys.indexOf(key);
+    return index < 0 ? { quantity: 0 } : body.payload.items[index];
   }
 
   // Theme responses are hints only. Compare the same customized line in two
@@ -58,24 +57,10 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     if (action === 'add-to-cart' && reason.quantity && Number(reason.quantity) !== delta) return;
 
     var source = delta > 0 ? after : before;
-    var unchanged = {};
-    (delta > 0 ? old : current).items.forEach(function (item) {
-      unchanged[item.price] = (unchanged[item.price] || 0) + item.quantity;
-    });
-    var items = [];
-    var value = 0;
-    var units = 0;
-    (delta > 0 ? current : old).items.forEach(function (item) {
-      var matched = Math.min(item.quantity, unchanged[item.price] || 0);
-      if (matched) unchanged[item.price] -= matched;
-      var quantity = item.quantity - matched;
-      if (quantity) items.push(Object.assign({}, item, { quantity }));
-      units += quantity;
-      value += item.price * quantity;
-    });
-    if (units !== Math.abs(delta)) return;
+    var item = Object.assign({}, delta > 0 ? current : old, { quantity: Math.abs(delta) });
     send(delta > 0 ? 'add_to_cart' : 'remove_from_cart', {
-      currency: source.payload.currency, items, value: Number(value.toFixed(source.precision)),
+      currency: source.payload.currency, items: [item],
+      value: Number((item.price * item.quantity).toFixed(source.precision)),
     });
   }
 
@@ -95,8 +80,6 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
       if (stamp !== revision) return;
       var changes = hints;
       hints = {};
-      var selections = pending;
-      pending = [];
       if (!body.ok && !body.empty) { previous = null; return; }
       previous = body;
       Object.keys(changes).forEach(function (key) { mutation(key, changes[key], before, body); });
@@ -108,8 +91,6 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
           send('view_cart', payload);
         } else checkout('begin_checkout', 'started');
       }
-      if (!body.ok) return;
-      selections.forEach(function (entry) { checkout(entry.name, entry.id, entry.fields); });
     });
   }
 
@@ -126,23 +107,31 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
       ? { name: 'add_shipping_info', id: String(id).replace(/,+$/, ''), fields: { shipping_tier: text } }
       : { name: 'add_payment_info', id: String(id), fields: { payment_type: text } };
     if (submit && previous && previous.ok) return checkout(entry.name, entry.id, entry.fields);
-    pending.push(entry);
-    refresh();
+    snapshot({ scope: 'cart' }).then(function (body) {
+      if (!body.ok) return;
+      previous = body;
+      if (initial) {
+        initial = false;
+        checkout('begin_checkout', 'started');
+      }
+      checkout(entry.name, entry.id, entry.fields);
+    });
   }
   function payment() { choice(doc.querySelector('input[name="payment-option"]:checked'), false, true); }
 
   doc.addEventListener('change', function (event) {
     var input = event.target;
     var name = input.name || '';
-    if (name.indexOf('delivery_option') === 0) carrier = input;
+    if (name.indexOf('delivery_option') === 0) {
+      carrier = input;
+    }
     if (name === 'payment-option') choice(input, false);
   });
   doc.addEventListener('click', function (event) {
     if (event.target.closest && event.target.closest('#payment-confirmation button')) payment();
   }, true);
   doc.addEventListener('submit', function (event) {
-    if (event.target.id === 'js-delivery' && !carrier &&
-        !pending.some(function (entry) { return entry.name === 'add_shipping_info'; })) {
+    if (event.target.id === 'js-delivery' && !carrier) {
       choice(doc.querySelector('input[name^="delivery_option"]:checked'), true, true);
     }
     if (event.target.closest && event.target.closest('#payment-confirmation, #checkout-payment-step')) payment();
@@ -162,7 +151,6 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   });
   refresh();
   return function () {
-    pending = [];
     carrier = null;
     hints = {};
     previous = null;
