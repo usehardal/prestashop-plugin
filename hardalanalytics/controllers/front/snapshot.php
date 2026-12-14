@@ -13,10 +13,13 @@ class HardalanalyticsSnapshotModuleFrontController extends HardalAjaxController
         $scope = $this->input('scope');
         $extra = [];
         if ($scope === 'cart') {
-            $payload = $this->module->buildCartSnapshot();
+            $payload = $this->module->buildCartSnapshot($keys, $precision);
+            $extra['keys'] = $keys;
+            $extra['precision'] = $precision;
+            $extra['empty'] = !$payload && empty($this->context->cart->getProducts());
             $extra['cartId'] = (int) ($this->context->cart->id ?? 0);
-        } elseif ($scope === 'quantities') {
-            return ['ok' => true, 'products' => $this->module->cartQuantities()];
+        } elseif ($scope === 'purchase') {
+            $payload = $this->module->servePurchase((int) $this->input('id_cart'), $this->input('proof'));
         } elseif ($scope === 'list') {
             $payload = $this->module->buildListedProducts(
                 $this->input('item_list_id'), $this->input('item_list_name'), $this->input('products'), $keys
@@ -31,10 +34,8 @@ class HardalanalyticsSnapshotModuleFrontController extends HardalAjaxController
             }
             $payload = $this->module->buildAddToCartPayload(
                 $id, $attribute, $quantity, max(0, (int) $this->input('price_quantity')),
-                (int) $this->input('id_customization'), $missingLine
+                (int) $this->input('id_customization')
             );
-            // A removed customization may only have a price on the prior cart.
-            $extra['denied'] = !$payload && !$missingLine;
             $extra['attribute'] = $attribute;
         } else {
             return ['ok' => false];

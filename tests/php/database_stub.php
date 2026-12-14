@@ -7,123 +7,88 @@ class Db
     private static $instance;
     public const INSERT_IGNORE = 2;
     public $rows = [];
-    public $legacyTable = false;
-    public $legacy = [];
-    public $migrationFails = false;
+    public $sql = [];
     private $before;
     private $affected;
+    private $nextId = 0;
 
     public static function getInstance()
     {
         return self::$instance ?? (self::$instance = new self());
     }
 
-    public function insert($table, $data, $null, $cache, $type)
+    public function insert($table, $data, $null = false, $cache = true, $type = null)
     {
-        if ($this->migrationFails) {
-            return false;
+        $this->affected = 0;
+        foreach ($this->rows as $row) {
+            if ($type === self::INSERT_IGNORE && $row['table'] === $table &&
+                (($data['transaction_hash'] ?? null) === ($row['transaction_hash'] ?? false)
+                || (isset($data['id_order_slip']) && $data['id_order_slip'] === $row['id_order_slip']
+                    && $data['destination'] === $row['destination']))) {
+                return true;
+            }
         }
-        $id = $data['event_id'];
-        if (!isset($this->rows[$id])) {
-            $this->rows[$id] = $data + ['done' => 0, 'lease_end' => 0, 'receipt' => ''];
-        }
-
+        $id = ++$this->nextId;
+        $this->rows[$id] = $data + ['id' => $id, 'table' => $table, 'sent' => 0];
+        $this->affected = 1;
         return true;
     }
 
-    private function matches($where, $row)
+    private function matches($sql, $row)
     {
-        foreach (['owner_id', 'destination', 'event_id', 'receipt'] as $field) {
-            if (preg_match("/$field = '([a-f0-9]+)'/", $where, $match) && $row[$field] !== $match[1]) {
+        if (strpos($sql, '`ps_' . $row['table'] . '`') === false) {
+            return false;
+        }
+        $where = explode(' WHERE ', $sql)[1];
+        preg_match_all("/(\\w+) (=|>=|<) '?([a-z0-9]+)'?/", $where, $matches, PREG_SET_ORDER);
+        foreach ($matches as $match) {
+            list(, $field, $op, $value) = $match;
+            if (($op === '=' && (string) $row[$field] !== $value)
+                || ($op === '>=' && $row[$field] < $value)
+                || ($op === '<' && $row[$field] >= $value)) {
                 return false;
             }
         }
-
-        return !(strpos($where, 'done = 1') !== false && !$row['done'])
-            && !(strpos($where, 'done = 0') !== false && $row['done'])
-            && !(strpos($where, 'lease_end <=') !== false && $row['lease_end'] > time())
-            && $row['expires'] > time();
+        return true;
     }
 
     public function execute($sql)
     {
+        $this->sql[] = $sql;
         $this->affected = 0;
-        if (strpos($sql, 'DELETE FROM `ps_hardal_delivery`') === 0) {
-            foreach ($this->rows as $id => $row) {
-                if ($row['expires'] <= time() && !($row['done'] && $row['kind'] === 'purchase'
-                    && strpos($sql, "kind = 'purchase' AND done = 1") !== false)) {
-                    unset($this->rows[$id]);
-                }
-            }
-        }
-        if ($sql === 'DROP TABLE `ps_hardal_refund`') {
-            $this->legacyTable = false;
-            $this->legacy = [];
-        }
         if ($sql === 'START TRANSACTION') {
             $this->before = Configuration::$store;
         } elseif ($sql === 'ROLLBACK') {
             Configuration::$store = $this->before;
-        } elseif (strpos($sql, 'UPDATE') === 0) {
-            list($set, $where) = explode(' WHERE ', $sql);
-            foreach ($this->rows as &$row) {
-                if (!$this->matches($where, $row)) {
-                    continue;
-                }
-                if (preg_match("/receipt = '([a-f0-9]+)'/", $set, $match)) {
-                    $row['receipt'] = $match[1];
-                }
-                if (preg_match('/lease_end = ([0-9]+)/', $set, $match)) {
-                    $row['lease_end'] = (int) $match[1];
-                }
-                if (strpos($set, 'done = 1') !== false) {
-                    $row['done'] = 1;
-                    if ($row['kind'] === 'purchase' && strpos($set, "IF(kind = 'purchase', 4294967295, expires)") !== false) {
-                        $row['expires'] = 4294967295;
+        } elseif (strpos($sql, 'DROP TABLE') === 0) {
+            $this->rows = [];
+        } elseif (preg_match('/^(DELETE|UPDATE)/', $sql)) {
+            foreach ($this->rows as $id => $row) {
+                if ($this->matches($sql, $row)) {
+                    ++$this->affected;
+                    if (strpos($sql, 'SET sent = 1') !== false) {
+                        $this->rows[$id]['sent'] = 1;
+                    } else {
+                        unset($this->rows[$id]);
                     }
                 }
-                ++$this->affected;
             }
         }
-
         return true;
     }
 
     public function executeS($sql)
     {
-        if (strpos($sql, 'SHOW TABLES') === 0) {
-            return $this->legacyTable ? [['ps_hardal_refund']] : [];
-        }
-        if (strpos($sql, 'FROM `ps_hardal_refund`') !== false) {
-            return $this->legacy;
-        }
-        $rows = [];
-        foreach ($this->rows as $row) {
-            if ($this->matches($sql, $row)) {
-                $rows[] = $row;
-            }
-        }
-        usort($rows, function ($a, $b) {
-            return ($a['lease_end'] <=> $b['lease_end']) ?: ($b['object_id'] <=> $a['object_id']);
+        preg_match('/LIMIT ([0-9]+)/', $sql, $limit);
+        $rows = array_filter($this->rows, function ($row) use ($sql) {
+            return $this->matches($sql, $row);
         });
-
-        return array_slice($rows, 0, 11);
+        return array_slice($rows, 0, (int) $limit[1]);
     }
 
     public function getValue($sql)
     {
-        if (strpos($sql, 'SUM(amount_tax_excl) FROM `ps_order_slip_detail` WHERE id_order_slip = 19') !== false) {
-            return array_sum([2.75, 3.25]);
-        }
-
-        return false;
-    }
-
-    public function getRow($sql)
-    {
-        $rows = $this->executeS($sql);
-
-        return $rows ? $rows[0] : false;
+        return strpos($sql, 'SUM(amount_tax_excl)') !== false && substr($sql, -2) === '19' ? 6.75 : 0;
     }
 
     public function Affected_Rows()
@@ -156,6 +121,7 @@ class Shop
     public const CONTEXT_GROUP = 2;
     public const CONTEXT_SHOP = 1;
     public static $contexts = [];
+    public static $scope = self::CONTEXT_SHOP;
 
     public static function getGroupFromShop($id, $asId)
     {
@@ -169,7 +135,7 @@ class Shop
 
     public static function getContext()
     {
-        return self::CONTEXT_SHOP;
+        return self::$scope;
     }
 
     public static function getContextShopID()
@@ -179,6 +145,7 @@ class Shop
 
     public static function setContext($scope, $id = null)
     {
+        self::$scope = $scope;
         self::$contexts[] = [$scope, $id];
     }
 }

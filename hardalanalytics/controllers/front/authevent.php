@@ -15,10 +15,6 @@ class HardalanalyticsAutheventModuleFrontController extends HardalAjaxController
 
     protected function responseBody()
     {
-        if ($this->input('received') === '1') {
-            return ['ok' => $this->module->acknowledgeDelivery($this->input('id'), $this->input('receipt'))];
-        }
-
-        return $this->module->claimDeliveries($this->input('resume'));
+        return $this->module->claimEvents($this->input('consent'));
     }
 }

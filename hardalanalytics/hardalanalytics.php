@@ -19,24 +19,25 @@ require_once dirname(__FILE__) . '/classes/HardalSettingsValidator.php';
 require_once dirname(__FILE__) . '/classes/HardalScriptTagBuilder.php';
 require_once dirname(__FILE__) . '/classes/HardalCatalogMapper.php';
 require_once dirname(__FILE__) . '/classes/HardalEventPayloadBuilder.php';
-require_once dirname(__FILE__) . '/classes/HardalPurchaseDeduplicator.php';
-
 require_once __DIR__ . '/classes/HardalConfiguration.php';
 require_once __DIR__ . '/classes/HardalProducts.php';
 require_once __DIR__ . '/classes/HardalAccount.php';
 require_once __DIR__ . '/classes/HardalBasket.php';
 require_once __DIR__ . '/classes/HardalRefunds.php';
-require_once __DIR__ . '/classes/HardalDelivery.php';
+require_once __DIR__ . '/classes/HardalRecords.php';
 
 class Hardalanalytics extends Module
 {
-    use HardalConfiguration, HardalProducts, HardalAccount, HardalBasket, HardalRefunds, HardalDelivery;
+    use HardalConfiguration, HardalProducts, HardalAccount, HardalBasket, HardalRefunds, HardalRecords;
 
     private const HOOKS = [
-        'displayHeader', 'displayBeforeBodyClosingTag', 'displayOrderConfirmation',
+        'displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent',
         'actionAuthentication', 'actionCustomerAccountAdd', 'actionWishlistAddProduct', 'actionObjectOrderSlipAddAfter',
     ];
     private const LIST_LIMIT = 48;
+
+    private const CLAIM_LIMIT = 10;
+    private const ACCOUNT_SECONDS = 1800;
 
     public const KEY_DOMAIN = 'HARDALANALYTICS_TRACKING_DOMAIN';
     public const KEY_TENANT = 'HARDALANALYTICS_TENANT_ID';
@@ -44,18 +45,11 @@ class Hardalanalytics extends Module
     public const KEY_AUTO = 'HARDALANALYTICS_AUTO_TRACK';
     public const KEY_SPA = 'HARDALANALYTICS_SPA';
     public const KEY_IDENTIFY = 'HARDALANALYTICS_IDENTIFY';
-    private const PURCHASE_EXPIRY = 4294967295; // Maximum unsigned INT, outside the expiry scan.
-    public const PURCHASE_COOKIE = 'hardalanalytics_purchases';
-    public const PURCHASE_SESSION = 'hardalanalytics_purchases';
-
     /** @var HardalSettingsValidator */
     private $validator;
 
     /** @var HardalScriptTagBuilder */
     private $scriptTag;
-
-    /** @var HardalPurchaseDeduplicator */
-    private $purchases;
 
     /** @var bool */
     private $headerSent = false;
@@ -69,7 +63,7 @@ class Hardalanalytics extends Module
     {
         $this->name = 'hardalanalytics';
         $this->tab = 'analytics_stats';
-        $this->version = '1.0.3';
+        $this->version = '1.0.0';
         $this->author = 'Hardal';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -90,7 +84,6 @@ class Hardalanalytics extends Module
 
         $this->validator = new HardalSettingsValidator();
         $this->scriptTag = new HardalScriptTagBuilder($this->validator);
-        $this->purchases = new HardalPurchaseDeduplicator();
     }
 
     public static function configurationKeys()
@@ -145,7 +138,7 @@ class Hardalanalytics extends Module
         return true;
     }
 
-    public function installTracking()
+    private function installTracking()
     {
         foreach (self::HOOKS as $hook) {
             if (!$this->registerHook($hook)) {
@@ -153,12 +146,12 @@ class Hardalanalytics extends Module
             }
         }
 
-        return $this->installDelivery();
+        return $this->installRecords();
     }
 
     private function uninstallHardal()
     {
-        $deleted = Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_delivery`, `' . _DB_PREFIX_ . 'hardal_refund`');
+        $deleted = Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_purchase`, `' . _DB_PREFIX_ . 'hardal_account`, `' . _DB_PREFIX_ . 'hardal_refund`');
         foreach (self::configurationKeys() as $key) {
             if (!Configuration::deleteByName($key)) {
                 $deleted = false;
@@ -166,6 +159,12 @@ class Hardalanalytics extends Module
         }
 
         return $deleted && parent::uninstall();
+    }
+
+    // psgdpr uses hook registration to list modules with configurable consent.
+    public function hookRegisterGDPRConsent($params)
+    {
+        return true;
     }
 
     public function hookDisplayHeader($params)
@@ -193,7 +192,7 @@ class Hardalanalytics extends Module
             $config = $this->renderConfig($ready['settings']);
         }
         $html = $tag . $config;
-        foreach (['cart', 'consent', 'delivery', 'catalog', 'events'] as $script) {
+        foreach (['cart', 'consent', 'catalog', 'events'] as $script) {
             $url = $this->scriptTag->escape($this->eventsScriptUrl($script));
             $html .= '<script defer src="' . $url . '"></script>';
         }
@@ -218,21 +217,6 @@ class Hardalanalytics extends Module
         $json = $this->jsonForScript($this->pageConfig($settings));
 
         return $json === '' ? '' : '<script type="application/json" id="hardalanalytics-config">' . $json . '</script>';
-    }
-
-    public function hookDisplayOrderConfirmation($params)
-    {
-        $order = $params['order'] ?? null;
-        $key = Tools::getValue('key');
-        if ($this->shouldOutput() && $this->isLoaded($order) && is_string($key) && $key !== ''
-            && hash_equals((string) $order->secure_key, $key)
-            && (int) Tools::getValue('id_cart') === (int) $order->id_cart
-            && (int) $order->id_shop === (int) $this->context->shop->id
-            && (!$this->context->customer->isLogged() || (int) $order->id_customer === (int) $this->context->customer->id)) {
-            $this->remember('purchase', $order->id, 0, $order->id_shop . ':' . trim($order->reference), (int) $order->id_cart);
-        }
-
-        return '';
     }
 
     private function isLoaded($object)
@@ -330,7 +314,7 @@ class Hardalanalytics extends Module
         }
         $listing = $smarty->getTemplateVars('listing');
 
-        return $this->listingArray($listing, ['products', 'label', 'search_query']);
+        return $this->listingArray($listing, ['products', 'label']);
     }
 
     private function listingArray($value, array $fields = []): array
@@ -443,8 +427,7 @@ class Hardalanalytics extends Module
         $identify = $this->identifyEnabled($settings);
 
         return [
-            'ready' => true,
-            'nativeWishlist' => method_exists('Module', 'isEnabled') && Module::isEnabled('blockwishlist'),
+            'moduleId' => (int) ($this->id ?? 0),
             'scope' => $this->trackingScope(),
             'page' => $page,
             'productId' => $page === 'product' ? (int) Tools::getValue('id_product') : 0,
@@ -454,7 +437,6 @@ class Hardalanalytics extends Module
             'authUrl' => $this->moduleUrl('authevent'),
             'identify' => $identify,
             'list' => $list,
-            'events' => [],
         ];
     }
 }

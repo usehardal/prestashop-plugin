@@ -31,19 +31,13 @@ trait HardalAccount
 
     public function buildIdentity()
     {
-        if (!$this->shouldOutput() || !$this->identifyEnabled()) {
+        if (!$this->shouldOutput() || !$this->identifyEnabled() || !$this->signedIn()) {
             return null;
         }
 
-        $customer = isset($this->context->customer) ? $this->context->customer : null;
-        if (!is_object($customer) || !method_exists($customer, 'isLogged') || !$customer->isLogged()) {
-            return null;
-        }
+        $customer = $this->context->customer;
 
-        $userId = trim((string) (isset($customer->id) ? $customer->id : ''));
-        if ($userId === '' || $userId === '0') {
-            return null;
-        }
+        $userId = (string) $customer->id;
 
         $traits = [];
         $this->putTrait($traits, 'email', isset($customer->email) ? $customer->email : '');

@@ -34,16 +34,7 @@ class HardalEventPayloadBuilder
      */
     public function viewItem($currency, array $row)
     {
-        unset($row['index']);
-        $currency = $this->currency($currency);
-        $item = $this->catalog->item($row, 1);
-        if ($currency === '' || $item === null) {
-            return null;
-        }
-        $item['quantity'] = 1;
-        unset($item['index']);
-
-        return $this->commerce($currency, [$item]);
+        return $this->lineEvent($currency, $row, 1);
     }
 
     /**
@@ -66,29 +57,6 @@ class HardalEventPayloadBuilder
     }
 
     /**
-     * @param array<int, array<string, mixed>> $rows
-     *
-     * @return array<string, mixed>|null
-     */
-    public function selectItem($listId, $listName, array $rows)
-    {
-        return $this->viewItemList($listId, $listName, $rows);
-    }
-
-    /**
-     * @return array<string, string>|null
-     */
-    public function search($term)
-    {
-        $term = trim((string) $term);
-        if ($term === '') {
-            return null;
-        }
-
-        return ['search_term' => $term];
-    }
-
-    /**
      * @param array<string, mixed> $row
      *
      * @return array<string, mixed>|null
@@ -99,26 +67,6 @@ class HardalEventPayloadBuilder
     }
 
     /**
-     * @param array<string, mixed> $row
-     *
-     * @return array<string, mixed>|null
-     */
-    public function removeFromCart($currency, array $row, $quantity)
-    {
-        return $this->lineEvent($currency, $row, (int) $quantity);
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $rows
-     *
-     * @return array<string, mixed>|null
-     */
-    public function viewCart($currency, array $rows)
-    {
-        return $this->basket($currency, $rows, []);
-    }
-
-    /**
      * @param array<int, array<string, mixed>> $rows
      *
      * @return array<string, mixed>|null
@@ -126,42 +74,6 @@ class HardalEventPayloadBuilder
     public function beginCheckout($currency, array $rows, $coupon = null, $discount = 0, $productsTotal = null, array $rules = [])
     {
         return $this->basket($currency, $rows, ['coupon' => $coupon, 'discount' => $discount, 'products' => $productsTotal, 'rules' => $rules]);
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $rows
-     *
-     * @return array<string, mixed>|null
-     */
-    public function addShippingInfo($currency, array $rows, $shippingTier, $coupon = null)
-    {
-        $shippingTier = trim((string) $shippingTier);
-        if ($shippingTier === '') {
-            return null;
-        }
-
-        return $this->basket($currency, $rows, [
-            'coupon' => $coupon,
-            'shipping_tier' => $shippingTier,
-        ]);
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $rows
-     *
-     * @return array<string, mixed>|null
-     */
-    public function addPaymentInfo($currency, array $rows, $paymentType, $coupon = null)
-    {
-        $paymentType = trim((string) $paymentType);
-        if ($paymentType === '') {
-            return null;
-        }
-
-        return $this->basket($currency, $rows, [
-            'coupon' => $coupon,
-            'payment_type' => $paymentType,
-        ]);
     }
 
     /**
@@ -192,22 +104,6 @@ class HardalEventPayloadBuilder
         $payload['items'] = $built['items'];
 
         return $payload;
-    }
-
-    /**
-     * @return array<string, string>|null
-     */
-    public function login()
-    {
-        return ['method' => 'PrestaShop'];
-    }
-
-    /**
-     * @return array<string, string>|null
-     */
-    public function signUp()
-    {
-        return ['method' => 'PrestaShop'];
     }
 
     /**
@@ -269,12 +165,6 @@ class HardalEventPayloadBuilder
         if ($coupon !== '') {
             $ordered['coupon'] = $coupon;
         }
-        if (!empty($extra['shipping_tier'])) {
-            $ordered['shipping_tier'] = (string) $extra['shipping_tier'];
-        }
-        if (!empty($extra['payment_type'])) {
-            $ordered['payment_type'] = (string) $extra['payment_type'];
-        }
         $ordered['items'] = $payload['items'];
 
         return $ordered;
@@ -303,6 +193,9 @@ class HardalEventPayloadBuilder
             }
             if (!$withIndex) {
                 unset($item['index']);
+                if (isset($row['cart_key'])) {
+                    $item['cart_key'] = $row['cart_key'];
+                }
                 if (is_numeric($row['total_price_tax_excl'] ?? null) && $row['total_price_tax_excl'] >= 0) {
                     $scale = $this->catalog->scale();
                     $total = (int) round($row['total_price_tax_excl'] * $scale);
@@ -392,6 +285,9 @@ class HardalEventPayloadBuilder
         }
         foreach ($rules as $rule) {
             $gift = (int) ($rule['gift_product'] ?? 0);
+            if ($gift && in_array(true, array_column($rows, 'is_gift'), true)) {
+                continue;
+            }
             $target = (int) ($rule['reduction_product'] ?? 0);
             $amount = min($remaining, $this->money($rule['value_tax_exc'] ?? $rule['value_tax_excl'] ?? 0));
             // Combined rules do not expose a separate merchandise amount.

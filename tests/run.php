@@ -4,7 +4,6 @@ require __DIR__ . '/bootstrap.php';
 require __DIR__ . '/php/settings_test.php';
 require __DIR__ . '/php/script_tag_test.php';
 require __DIR__ . '/php/events_test.php';
-require __DIR__ . '/php/purchase_dedup_test.php';
 require __DIR__ . '/php/ajax_fixture.php';
 require __DIR__ . '/php/module_test.php';
 

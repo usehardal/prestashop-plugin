@@ -2,7 +2,7 @@
 <module>
     <name>hardalanalytics</name>
     <displayName><![CDATA[Hardal Analytics]]></displayName>
-    <version><![CDATA[1.0.3]]></version>
+    <version><![CDATA[1.0.0]]></version>
     <description><![CDATA[Adds the Hardal tracker and sends view_item, add_to_cart, begin_checkout, and purchase.]]></description>
     <author><![CDATA[Hardal]]></author>
     <tab><![CDATA[analytics_stats]]></tab>

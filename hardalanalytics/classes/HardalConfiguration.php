@@ -8,6 +8,9 @@ trait HardalConfiguration
 {
     public function getContent()
     {
+        if (Shop::isFeatureActive() && Shop::getContext() !== Shop::CONTEXT_SHOP) {
+            return $this->displayError($this->l('Select one shop to configure Hardal Analytics.'));
+        }
         $html = '';
 
         if (Tools::isSubmit('submitHardalanalytics') && ($_SERVER['REQUEST_METHOD'] ?? 'POST') === 'POST') {

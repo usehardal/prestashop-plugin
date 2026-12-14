@@ -2,14 +2,9 @@
 
 echo "\n# module lifecycle and storefront guard\n";
 
-require_once dirname(__DIR__, 2) . '/hardalanalytics/upgrade/upgrade-1.0.1.php';
-$existing = resetHardalState();
-check(upgrade_module_1_0_1($existing), 'module upgrade succeeds');
-check_eq($existing->hooks, ['displayBeforeBodyClosingTag'], 'upgrade registers the late hook');
-
 $module = resetHardalState();
 check($module->install() === true, 'install succeeds');
-check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'displayOrderConfirmation', 'actionAuthentication', 'actionCustomerAccountAdd', 'actionWishlistAddProduct', 'actionObjectOrderSlipAddAfter'], 'install registers the storefront and account hooks');
+check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent', 'actionAuthentication', 'actionCustomerAccountAdd', 'actionWishlistAddProduct', 'actionObjectOrderSlipAddAfter'], 'install registers the storefront and account hooks');
 check(Configuration::get(Hardalanalytics::KEY_AUTO) == 1, 'auto-track defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_SPA) == 1, 'spa defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_IDENTIFY) == 1, 'identify defaults to on');
@@ -48,7 +43,7 @@ $module = configuredModule();
 Configuration::updateValue(Hardalanalytics::KEY_AUTO, 0);
 Configuration::updateValue(Hardalanalytics::KEY_SPA, 0);
 $html = $module->hookDisplayHeader([]);
-check(trackerTagCount($html) === 1, 'a configured storefront gets one tracker tag');
+check(trackerSettingsCount($html) === 1, 'a configured storefront gets one set of tracker settings');
 check(strpos($html, 'data-auto-track="false"') !== false && strpos($html, 'data-spa="false"') !== false, 'saved switches are written on the tag');
 check(strpos($html, 'data-consent') === false, 'the module does not set data-consent itself');
 check($module->hookDisplayHeader([]) === '', 'the tracker is not printed twice in one request');
@@ -105,7 +100,7 @@ Product::$prices['3:0:0'] = 73.61;
 $productHtml = $module->hookDisplayHeader([]);
 $productConfig = configFromHtml($productHtml);
 check($productConfig['page'] === 'product' && $productConfig['productId'] === 3, 'product requests a snapshot');
-check(!$productConfig['events'] && strpos($productHtml, '73.61') === false && strpos($productHtml, 'SKU-3') === false, 'personalized prices stay out of HTML');
+check(!isset($productConfig['events']) && strpos($productHtml, '73.61') === false && strpos($productHtml, 'SKU-3') === false, 'personalized prices stay out of HTML');
 
 function storefrontSnapshot($module, $config, $event)
 {
@@ -119,7 +114,7 @@ function storefrontSnapshot($module, $config, $event)
     $response = hardalRequest($module, 'Snapshot', $params);
     unset($_SERVER['HTTP_X_HARDAL_TOKEN']);
     check($response['ok'], $event . ' private snapshot');
-    $GLOBALS['storefrontCases'][] = compact('config', 'params', 'response', 'event');
+    $GLOBALS['storefrontCases'][] = compact('session', 'config', 'params', 'response', 'event');
 
     return $response['payload'];
 }
@@ -170,7 +165,7 @@ $module->context->cart->products = [[
     'manufacturer_name' => 'Hardal',
 ]];
 $cartConfig = configFromHtml($module->hookDisplayHeader([]));
-check($cartConfig['page'] === 'cart' && !$cartConfig['events'], 'cart HTML requests a private view_cart');
+check($cartConfig['page'] === 'cart' && !isset($cartConfig['events']), 'cart HTML requests a private view_cart');
 $snapshot = storefrontSnapshot($module, $cartConfig, 'view_cart');
 check_eq($snapshot['items'][0]['item_category'], 'Accessories', 'localized category replaces cart slug');
 check_eq($snapshot['value'], 20.0, 'view_cart excludes tax');
@@ -189,7 +184,7 @@ $module->context->cart->products = [[
 ]];
 $module->context->cart->rules = [['code' => 'WELCOME10']];
 $checkout = configFromHtml($module->hookDisplayHeader([]));
-check($checkout['page'] === 'order' && !$checkout['events'], 'checkout requests private begin_checkout');
+check($checkout['page'] === 'order' && !isset($checkout['events']), 'checkout requests private begin_checkout');
 $snapshot = storefrontSnapshot($module, $checkout, 'begin_checkout');
 check_eq($snapshot['coupon'], 'WELCOME10', 'begin_checkout includes the cart rule code');
 check_eq($snapshot['value'], 10.0, 'begin_checkout value excludes shipping and tax');
@@ -200,7 +195,7 @@ $module->context->controller->php_self = 'search';
 $module->context->smarty = new HardalTestSmarty();
 Tools::$values['s'] = 'hat';
 $header = $module->hookDisplayHeader([]);
-check(trackerTagCount($header) === 1 && strpos($header, 'hardal-events.js') !== false, 'listing scripts stay in the header');
+check(trackerSettingsCount($header) === 1 && strpos($header, 'hardal-events.js') !== false, 'listing scripts stay in the header');
 check(configFromHtml($header) === null, 'listing config waits for product search');
 $module->context->smarty->vars['listing'] = [
     'label' => 'Search',
@@ -209,10 +204,10 @@ $module->context->smarty->vars['listing'] = [
     ],
 ];
 $footer = $module->hookDisplayBeforeBodyClosingTag([]);
-check(trackerTagCount($footer) === 0, 'footer does not repeat the tracker');
+check(trackerSettingsCount($footer) === 0, 'footer does not repeat the tracker');
 check($module->hookDisplayBeforeBodyClosingTag([]) === '', 'listing config is printed once');
 $search = configFromHtml($footer);
-check($search['page'] === 'search' && !$search['events'], 'search term comes from browser URL only');
+check($search['page'] === 'search' && !isset($search['events']), 'search term comes from browser URL only');
 check_eq($search['list']['item_list_id'], 'search', 'search list id');
 check_eq($search['list']['products'], ['3-0'], 'search supplies product ids only');
 $listEvent = $module->buildListedProducts('search', 'Search Results', implode(',', $search['list']['products']));
@@ -281,7 +276,6 @@ $order->products = [[
     'category_name' => 'Accessories',
     'manufacturer_name' => 'Hardal',
 ]];
-check($module->hookDisplayOrderConfirmation(['order' => $order]) === '', 'confirmation HTML contains no purchase');
 check($module->purchaseSnapshot($order, 13, 'wrong') === null, 'wrong confirmation key is denied');
 check($module->purchaseSnapshot($order, 12, 'fixture') === null, 'wrong cart is denied');
 $order->id_shop = 2;
@@ -310,26 +304,12 @@ check_eq($discounted['value'], 18.99, 'cart discount preserves indivisible cents
 check_eq(array_sum(array_map(function ($item) {
     return $item['price'] * $item['quantity'];
 }, $discounted['items'])), 18.99, 'discounted item sum matches value');
-$module->purchaseSnapshot($order, 13, 'fixture', 'DIFFERENT');
-check($module->purchaseSnapshot($order, 13, 'fixture') !== null, 'wrong reference cannot acknowledge a purchase');
-$module->purchaseSnapshot($order, 13, 'fixture', $order->reference);
-check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'acknowledged purchase is suppressed');
-check(strpos($module->context->cookie->hardalanalytics_purchases, 'XKBKNABJK') !== false, 'reference recorded after acknowledgement');
 
 $module = configuredModule();
 $order->reference = 'OTHER';
 $order->id_currency = 99;
 check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'unknown currency cannot mislabel an order');
 
-$module->hookActionCustomerAccountAdd([]);
-$module->hookActionAuthentication([]);
-$signup = $module->claimDeliveries()['events'];
-check(count($signup) === 1 && $signup[0]['name'] === 'sign_up', 'registration is sign_up even when login also fires');
-check($module->claimDeliveries()['events'] === [], 'active signup lease excludes second reader');
-check($module->acknowledgeDelivery($signup[0]['id'], $signup[0]['receipt']), 'signup acknowledged');
-$module = new Hardalanalytics();
-$module->hookActionAuthentication([]);
-check($module->claimDeliveries()['events'][0]['name'] === 'login', 'a later login is login');
 
 $module = configuredModule();
 $module->context->controller = new AdminModulesController();
@@ -356,13 +336,17 @@ foreach (Hardalanalytics::configurationKeys() as $key) {
     check(!array_key_exists($key, Configuration::$store), 'uninstall removes ' . $key);
 }
 check(Module::$uninstalls > 0, 'uninstall calls the parent uninstall');
+$root = dirname(__DIR__, 2) . '/hardalanalytics/';
+check($module->version === '1.0.0' && strpos(file_get_contents($root . 'config.xml'), '<version><![CDATA[1.0.0]]>') !== false, 'version 1.0.0');
+check(!glob($root . 'upgrade/*.php'), 'fresh install only');
+check_eq(array_slice(Shop::$contexts, -4), [[4, null], [1, 1], [4, null], [1, 1]], 'install and uninstall restore shop context');
+$sql = Db::getInstance()->sql;
+foreach (['account', 'refund', 'purchase'] as $table) {
+    check(strpos(implode("\n", $sql), 'CREATE TABLE IF NOT EXISTS `ps_hardal_' . $table . '`') !== false
+        && strpos(end($sql), 'ps_hardal_' . $table) !== false, 'create and drop ' . $table);
+}
 
-require_once dirname(__DIR__, 2) . '/hardalanalytics/upgrade/upgrade-1.0.2.php';
 $module = configuredModule();
-$upgrade = new Hardalanalytics();
-check(upgrade_module_1_0_2($upgrade) && $module->hooks === $upgrade->hooks, 'upgrade and install register identical hooks');
-require_once dirname(__DIR__, 2) . '/hardalanalytics/upgrade/upgrade-1.0.3.php';
-check(upgrade_module_1_0_3($module) && $module->version === '1.0.3', 'upgrade matches module version');
 Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 0);
 $config = configFromHtml($module->hookDisplayHeader([]));
 check(!$config['identify'] && !$config['identityUrl'], 'disabled identity survives ready normalization');
@@ -412,15 +396,21 @@ $module->hookDisplayHeader([]);
 check_eq(Configuration::$readShop, 2, 'configuration follows shop context');
 
 $module = configuredModule();
+$module->context->customer->id = 7;
+$module->context->customer->logged = true;
 $module->hookActionCustomerAccountAdd(['newCustomer' => (object) ['is_guest' => 1]]);
-check($module->claimDeliveries()['events'] === [], 'guest checkout is not sign_up');
+check_eq($module->claimEvents('granted')['events'], [], 'guest checkout is not sign_up');
 $module->hookActionAuthentication([]);
 $module->context->shop->id = 2;
-check($module->claimDeliveries()['events'] === [], 'auth flag stays in originating shop');
-Shop::$contexts = [];
+check_eq($module->claimEvents('granted')['events'], [], 'login stays in originating shop');
+
 $module = configuredModule();
-$module->uninstall();
-check_eq(Shop::$contexts, [
-    [Shop::CONTEXT_ALL, null], [Shop::CONTEXT_SHOP, 1],
-    [Shop::CONTEXT_ALL, null], [Shop::CONTEXT_SHOP, 1],
-], 'install and uninstall cover all shops and restore context');
+$module->context->controller->php_self = 'order-confirmation';
+Tools::$values = ['id_cart' => 13, 'key' => 'fixture', 'id_order' => 42];
+$html = $module->hookDisplayHeader([]);
+check(strpos($html, 'fixture') === false && strpos($html, 'id_cart') === false
+    && strpos($html, 'id_order') === false && strpos($html, 'transaction_id') === false,
+    'confirmation settings contain no order data');
+Shop::$scope = Shop::CONTEXT_ALL;
+check(strpos($module->getContent(), 'Select one shop') !== false, 'configuration requires individual shop context');
+Shop::$scope = Shop::CONTEXT_SHOP;

@@ -1,11 +1,8 @@
 <?php
 
 define('_PS_VERSION_', '9.0.0');
+define('_COOKIE_KEY_', random_bytes(32));
 require __DIR__ . '/php/database_stub.php';
-
-if (session_status() !== PHP_SESSION_ACTIVE) {
-    session_start();
-}
 
 $GLOBALS['hardal_passed'] = 0;
 $GLOBALS['hardal_failed'] = 0;
@@ -333,11 +330,13 @@ class Product
     }
 
     public static $priceCarts = [];
+    public static $priceQuantities = [];
 
     public static function getPriceStatic($id, $usetax = true, $idAttribute = null, $decimals = 6, $divisor = null, $onlyReduc = false, $useReduc = true, $quantity = 1,
         $forceAssociatedTax = false, $idCustomer = null, $idCart = null)
     {
         self::$priceCarts[] = $idCart;
+        self::$priceQuantities[] = $quantity;
         $key = (int) $id . ':' . ($usetax ? '1' : '0') . ':' . (int) $idAttribute . ':' . ($useReduc ? '1' : '0');
         $legacy = (int) $id . ':' . ($usetax ? '1' : '0') . ':' . (int) $idAttribute;
         if (array_key_exists($key, self::$prices)) {
@@ -410,6 +409,11 @@ class Combination
     }
 }
 
+class CartRule
+{
+    public const FILTER_ACTION_ALL = 1;
+}
+
 class Cart
 {
     public const ONLY_PRODUCTS = 1;
@@ -426,7 +430,7 @@ class Cart
             return $this->wrapping;
         }
 
-        return $scope === self::ONLY_PRODUCTS ? 20 : 20 - $this->discount + $this->wrapping;
+        return $scope === self::ONLY_PRODUCTS ? 20 : 20 - $this->discount;
     }
 
     public $id = 1;
@@ -439,8 +443,11 @@ class Cart
         return $this->products;
     }
 
-    public function getCartRules()
+    public $ruleCalls = [];
+
+    public function getCartRules($filter = 1, $autoAdd = true)
     {
+        $this->ruleCalls[] = [$filter, $autoAdd];
         return $this->rules;
     }
 }
@@ -542,6 +549,11 @@ class Order
 {
     public static $siblings = [];
 
+    public static function getIdByCartId($id)
+    {
+        return $id === 13 ? 1 : 0;
+    }
+
     public static function getByReference($reference)
     {
         return self::$siblings;
@@ -586,7 +598,6 @@ class HardalTestCookie
 {
     public $session_id = '';
     public $id_guest;
-    public $hardalanalytics_purchases = '';
     public $writes = 0;
 
     public function write()
@@ -636,7 +647,6 @@ function resetHardalState()
     Manufacturer::$fixtures = [];
     Combination::$fixtures = [];
     HelperForm::$last = null;
-    $_SESSION = [];
 
     $context = Context::getContext();
     $context->cookie = new HardalTestCookie();
@@ -689,8 +699,8 @@ function configFromHtml($html)
     return is_array($decoded) ? $decoded : null;
 }
 
-function trackerTagCount($html)
+function trackerSettingsCount($html)
 {
-    preg_match_all('/<script\b[^>]*\bsrc="[^"]*\/tracker\.js"/', $html, $matches);
+    preg_match_all('/<script\b[^>]* data-src="[^"]*\/tracker\.js"/', $html, $matches);
     return count($matches[0]);
 }

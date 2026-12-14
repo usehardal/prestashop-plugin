@@ -1,34 +1,22 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const hardal = require('../../hardalanalytics/views/js/hardal-events');
+const { browser, flush } = require('./browser.cjs');
 
 async function run() {
   const cases = JSON.parse(readFileSync(process.argv[2], 'utf8'));
   assert.deepEqual(cases.map(c => c.event), ['view_item', 'view_item', 'view_item', 'view_cart', 'begin_checkout']);
-  for (const { config, event, params, response } of cases) {
-    const tracked = [];
-    const requests = [];
-    const win = {
-      location: new URL('https://shop.example/'),
-      setTimeout() {}, addEventListener() {},
-      document: {
-        getElementById: id => id === 'hardalanalytics-config' && { textContent: JSON.stringify(config) },
-        addEventListener() {},
-      },
-      hrd: { track(name, data) { tracked.push([name, data]); } },
-    };
-    hardal.createBrowserApi(win, { http: async (url, data) => {
-      const route = new URL(url);
-      if (route.pathname.endsWith('/authevent')) return { ok: true };
-      route.searchParams.delete('ajax');
-      requests.push([route.pathname, { ...Object.fromEntries(route.searchParams), ...data }]);
-      return response;
+  for (const { session, config, event, params, response } of cases) {
+    const page = browser({ config, respond(route, data) {
+      if (route === 'authevent' && data.scope_id === config.scope) return session;
+      if (route === 'snapshot' && JSON.stringify(data) === JSON.stringify(params)) return response;
+      return { ok: false };
     } });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(requests, [['/module/hardalanalytics/snapshot', params]]);
-    assert.deepEqual(tracked, [[event, response.payload]]);
-    console.log('PASS rendered configuration through browser boot and private snapshot for ' + event);
+    await flush();
+    assert.equal(page.scriptsLoaded.length, 1);
+    assert.equal(page.requests[0].init.method, 'POST');
+    for (const request of page.requests.slice(1)) assert.equal(request.init.headers['X-Hardal-Token'], session.token);
+    assert.deepEqual(page.hits, [[event, response.payload]]);
+    console.log('PASS rendered configuration and private POST for ' + event);
   }
 }
-
 run().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Hardal PrestaShop storefront",
-    "description": "Local test shop only. Use the page scope and same session throughout. Only request identity with consent. Claim, resume and acknowledgement change test state. Use the latest event ID and receipt from the claim response.",
+    "description": "Local HTTPS shop only. Set scope from the public module config. Bootstrap first and reuse the same storefront session. Claim and purchase consume test records. Use only test orders, with a cart-specific proof from a local test confirmation.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -12,11 +12,19 @@
     {
       "key": "scope",
       "value": ""
+    },
+    {
+      "key": "cart",
+      "value": ""
+    },
+    {
+      "key": "proof",
+      "value": ""
     }
   ],
   "item": [
     {
-      "name": "Get storefront token, replay owner, currency and precision",
+      "name": "Bootstrap current session",
       "request": {
         "method": "POST",
         "url": "{{base}}/authevent?ajax=1",
@@ -31,11 +39,13 @@
           "urlencoded": [
             {
               "key": "bootstrap",
-              "value": "1"
+              "value": "1",
+              "type": "text"
             },
             {
               "key": "scope_id",
-              "value": "{{scope}}"
+              "value": "{{scope}}",
+              "type": "text"
             }
           ]
         }
@@ -46,17 +56,19 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.variables.set('csrf', pm.response.json().token);"
+              "pm.collectionVariables.unset(\"token\");",
+              "const data = pm.response.json();",
+              "if (data.ok) pm.collectionVariables.set(\"token\", data.token);"
             ]
           }
         }
       ]
     },
     {
-      "name": "Claim pending events",
+      "name": "Selected product",
       "request": {
         "method": "POST",
-        "url": "{{base}}/authevent?ajax=1",
+        "url": "{{base}}/snapshot?ajax=1",
         "header": [
           {
             "key": "X-Requested-With",
@@ -64,17 +76,176 @@
           },
           {
             "key": "X-Hardal-Token",
-            "value": "{{csrf}}"
+            "value": "{{token}}"
           }
         ],
         "body": {
           "mode": "urlencoded",
-          "urlencoded": []
+          "urlencoded": [
+            {
+              "key": "id_product",
+              "value": "3",
+              "type": "text"
+            },
+            {
+              "key": "id_product_attribute",
+              "value": "7",
+              "type": "text"
+            },
+            {
+              "key": "quantity",
+              "value": "1",
+              "type": "text"
+            }
+          ]
         }
       }
     },
     {
-      "name": "Consented identity",
+      "name": "Combination by attribute IDs",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{token}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "id_product",
+              "value": "3",
+              "type": "text"
+            },
+            {
+              "key": "attributes",
+              "value": "8,12",
+              "type": "text"
+            },
+            {
+              "key": "quantity",
+              "value": "1",
+              "type": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Product list",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{token}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "scope",
+              "value": "list",
+              "type": "text"
+            },
+            {
+              "key": "item_list_id",
+              "value": "category-8",
+              "type": "text"
+            },
+            {
+              "key": "item_list_name",
+              "value": "Hats",
+              "type": "text"
+            },
+            {
+              "key": "products",
+              "value": "3-7,4-0",
+              "type": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Cart and customized lines",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{token}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "scope",
+              "value": "cart",
+              "type": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Serve purchase once",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{token}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "scope",
+              "value": "purchase",
+              "type": "text"
+            },
+            {
+              "key": "id_cart",
+              "value": "{{cart}}",
+              "type": "text"
+            },
+            {
+              "key": "proof",
+              "value": "{{proof}}",
+              "type": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Signed-in identity with analytics consent",
       "request": {
         "method": "POST",
         "url": "{{base}}/identity?ajax=1",
@@ -85,7 +256,7 @@
           },
           {
             "key": "X-Hardal-Token",
-            "value": "{{csrf}}"
+            "value": "{{token}}"
           }
         ],
         "body": {
@@ -93,146 +264,15 @@
           "urlencoded": [
             {
               "key": "consent",
-              "value": "granted"
+              "value": "granted",
+              "type": "text"
             }
           ]
         }
       }
     },
     {
-      "name": "Cart",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{csrf}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "scope",
-              "value": "cart"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Product",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{csrf}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "id_product",
-              "value": "3"
-            },
-            {
-              "key": "id_product_attribute",
-              "value": "0"
-            },
-            {
-              "key": "quantity",
-              "value": "1"
-            },
-            {
-              "key": "price_quantity",
-              "value": "1"
-            },
-            {
-              "key": "id_customization",
-              "value": "0"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Listing",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{csrf}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "scope",
-              "value": "list"
-            },
-            {
-              "key": "item_list_id",
-              "value": "search"
-            },
-            {
-              "key": "item_list_name",
-              "value": "Search Results"
-            },
-            {
-              "key": "products",
-              "value": "3-0,4-7"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Cart quantities and permitted tax-excluded removal prices",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{csrf}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "scope",
-              "value": "quantities"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Resume a transferred claim",
+      "name": "Claim signed-in account events and refunds with analytics consent",
       "request": {
         "method": "POST",
         "url": "{{base}}/authevent?ajax=1",
@@ -243,49 +283,16 @@
           },
           {
             "key": "X-Hardal-Token",
-            "value": "{{csrf}}"
+            "value": "{{token}}"
           }
         ],
         "body": {
           "mode": "urlencoded",
           "urlencoded": [
             {
-              "key": "resume",
-              "value": "{{receipt}}"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Acknowledge tracker handoff",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/authevent?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{csrf}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "received",
-              "value": "1"
-            },
-            {
-              "key": "id",
-              "value": "{{eventId}}"
-            },
-            {
-              "key": "receipt",
-              "value": "{{receipt}}"
+              "key": "consent",
+              "value": "granted",
+              "type": "text"
             }
           ]
         }

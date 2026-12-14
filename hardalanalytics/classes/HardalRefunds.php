@@ -26,14 +26,17 @@ trait HardalRefunds
             if (!$destination) {
                 return;
             }
-            $owner = hash('sha256', (int) $order->id_shop . ':customer:' . (int) $order->id_customer);
-            $this->insertDelivery($destination, $owner, 'refund', $slip->id, 0, (int) $slip->id);
+            Db::getInstance()->insert('hardal_refund', [
+                'id_shop' => (int) $order->id_shop, 'id_customer' => (int) $order->id_customer,
+                'id_order' => (int) $order->id, 'id_order_slip' => (int) $slip->id,
+                'destination' => $destination, 'created' => time(),
+            ], false, true, Db::INSERT_IGNORE);
         } catch (Throwable $error) {
             // Analytics must never interrupt a credit slip.
         }
     }
 
-    private function refundDestination($idShop, &$legacy = null)
+    private function refundDestination($idShop)
     {
         $group = (int) Shop::getGroupFromShop($idShop, true);
         $settings = [
@@ -41,16 +44,15 @@ trait HardalRefunds
             'tenant_id' => Configuration::get(self::KEY_TENANT, null, $group, $idShop),
             'source_id' => Configuration::get(self::KEY_SOURCE, null, $group, $idShop),
         ];
-        $legacy = hash('sha256', trim((string) $settings['tenant_id']) . ':' . trim((string) $settings['source_id']));
         $ready = $this->validator->ready($settings);
 
-        return $ready['ok'] ? hash('sha256', $ready['settings']['tenant_id'] . ':' . $ready['settings']['source_id']) : null;
+        return $ready['ok'] ? hash('sha256', $idShop . ':' . $ready['settings']['tenant_id'] . ':' . $ready['settings']['source_id']) : null;
     }
 
-    private function refundPayload($id)
+    private function refundPayload($id, $orderId)
     {
         $slip = new OrderSlip($id);
-        if (!$this->isLoaded($slip) || !$this->context->customer->isLogged()) {
+        if (!$this->isLoaded($slip) || (int) $slip->id_order !== $orderId) {
             return null;
         }
         $order = new Order((int) $slip->id_order);

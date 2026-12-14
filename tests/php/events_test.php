@@ -8,13 +8,13 @@ $events = new HardalEventPayloadBuilder($mapper);
 $sku = $mapper->itemId(['id_product' => 3, 'reference' => 'SKU-3']);
 check($sku === 'SKU-3', 'item_id uses the reference when it is present');
 $fallbackId = $mapper->itemId(['id_product' => 3, 'reference' => '  ']);
-check($fallbackId === '3', 'item_id falls back to the product id');
+check($fallbackId === 'product:3', 'item_id falls back to the product id');
 $combinationId = $mapper->itemId(['id_product' => 3, 'id_product_attribute' => 9, 'reference' => '']);
 check($combinationId === 'combination:9', 'without a reference, item_id is the combination id');
 $referenceWins = $mapper->itemId(['id_product' => 3, 'id_product_attribute' => 9, 'reference' => 'SKU-3-M']);
 check($referenceWins === 'SKU-3-M', 'a reference wins over the combination id');
 $orderRef = $mapper->itemId(['product_id' => 9, 'product_reference' => '']);
-check($orderRef === '9' && $orderRef !== $combinationId, 'order rows without a reference use product_id');
+check($orderRef === 'product:9' && $orderRef !== $combinationId, 'order rows without a reference use product_id');
 
 $unit = $mapper->unitPriceExclTax([
     'price_with_reduction_without_tax' => 10,
@@ -68,7 +68,7 @@ $viewId = $events->viewItem('EUR', [
     'category_name' => 'Kitchen',
     'manufacturer_name' => '',
 ]);
-check($viewId['items'][0]['item_id'] === '8', 'view_item without a reference uses the product id');
+check($viewId['items'][0]['item_id'] === 'product:8', 'view_item without a reference uses the product id');
 check($viewId['items'][0]['quantity'] === 1, 'view_item quantity stays 1');
 check(abs($viewId['value'] - 5.5) < 0.001, 'view_item value is the unit price');
 
@@ -112,7 +112,7 @@ $checkout = $events->beginCheckout('EUR', [
 ]);
 check_eq($checkout['value'], 25.5, 'begin_checkout value is the items subtotal without shipping or tax');
 check_eq($checkout['items'][0]['quantity'], 2, 'begin_checkout keeps the cart quantity');
-check_eq($checkout['items'][1]['item_id'], '5', 'begin_checkout falls back to the product id');
+check_eq($checkout['items'][1]['item_id'], 'product:5', 'begin_checkout falls back to the product id');
 check_eq($checkout['items'][0]['price'], 10.0, 'begin_checkout item price excludes tax');
 check(!array_key_exists('shipping', $checkout) && !array_key_exists('tax', $checkout), 'begin_checkout omits shipping and tax');
 
@@ -250,21 +250,6 @@ check_eq($list['items'][0]['index'], 0, 'view_item_list items include index');
 check_eq($list['items'][0]['quantity'], 1, 'view_item_list quantity is 1');
 check(!isset($list['currency']), 'view_item_list does not invent a currency');
 
-$selected = $events->selectItem('search', 'Search Results', [[
-    'id_product' => 5,
-    'reference' => '',
-    'name' => 'Mug',
-    'price_tax_excl' => 5.5,
-    'category_name' => 'Kitchen',
-    'manufacturer_name' => 'Acme',
-    'index' => 2,
-]]);
-check_eq($selected['items'][0]['item_id'], '5', 'select_item uses the product id without a reference');
-check_eq($selected['items'][0]['index'], 2, 'select_item keeps the list index');
-
-check_eq($events->search('bluetooth speaker'), ['search_term' => 'bluetooth speaker'], 'search sends the query');
-check($events->search('   ') === null, 'blank search is dropped');
-
 $checkoutCoupon = $events->beginCheckout('EUR', [[
     'id_product' => 3,
     'reference' => 'SKU-3',
@@ -277,60 +262,3 @@ $checkoutCoupon = $events->beginCheckout('EUR', [[
 check_eq($checkoutCoupon['coupon'], 'WELCOME10', 'begin_checkout includes a coupon when the cart has one');
 check_eq($checkoutCoupon['value'], 20.0, 'begin_checkout coupon does not change the items value');
 check(!isset($checkoutCoupon['shipping']) && !isset($checkoutCoupon['tax']), 'begin_checkout does not add shipping or tax');
-
-$shipping = $events->addShippingInfo('EUR', [[
-    'id_product' => 3,
-    'reference' => 'SKU-3',
-    'name' => 'Hat',
-    'price_tax_excl' => 10,
-    'quantity' => 1,
-    'category_name' => 'Accessories',
-    'manufacturer_name' => 'Hardal',
-]], 'Next-day', 'WELCOME10');
-check_eq($shipping['shipping_tier'], 'Next-day', 'add_shipping_info sends the carrier');
-check_eq($shipping['value'], 10.0, 'add_shipping_info value excludes shipping');
-check($events->addShippingInfo('EUR', [[
-    'id_product' => 3,
-    'reference' => 'SKU-3',
-    'name' => 'Hat',
-    'price_tax_excl' => 10,
-    'quantity' => 1,
-]], '  ') === null, 'add_shipping_info requires a shipping tier');
-
-$payment = $events->addPaymentInfo('EUR', [[
-    'id_product' => 3,
-    'reference' => 'SKU-3',
-    'name' => 'Hat',
-    'price_tax_excl' => 10,
-    'quantity' => 1,
-    'category_name' => 'Accessories',
-    'manufacturer_name' => 'Hardal',
-]], 'Credit Card');
-check_eq($payment['payment_type'], 'Credit Card', 'add_payment_info sends the payment type');
-check(!isset($payment['coupon']), 'add_payment_info omits an empty coupon');
-
-$cartView = $events->viewCart('EUR', [[
-    'id_product' => 3,
-    'reference' => 'SKU-3',
-    'name' => 'Hat',
-    'price_tax_excl' => 10,
-    'price_wt' => 12,
-    'quantity' => 2,
-    'category_name' => 'Accessories',
-    'manufacturer_name' => 'Hardal',
-]]);
-check_eq($cartView['value'], 20.0, 'view_cart value excludes tax');
-check(!isset($cartView['coupon']), 'view_cart does not require a coupon');
-
-$removed = $events->removeFromCart('EUR', [
-    'id_product' => 3,
-    'reference' => 'SKU-3',
-    'name' => 'Hat',
-    'price_tax_excl' => 10,
-    'quantity' => 1,
-    'category_name' => 'Accessories',
-    'manufacturer_name' => 'Hardal',
-], 1);
-check_eq($removed['value'], 10.0, 'remove_from_cart uses the tax-excluded unit price');
-check_eq($events->login(), ['method' => 'PrestaShop'], 'login method is PrestaShop');
-check_eq($events->signUp(), ['method' => 'PrestaShop'], 'sign_up method is PrestaShop');

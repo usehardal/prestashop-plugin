@@ -117,11 +117,11 @@ class HardalCatalogMapper
         }
 
         if (isset($row['id_product']) && (string) $row['id_product'] !== '') {
-            return (string) $row['id_product'];
+            return 'product:' . $row['id_product'];
         }
 
         if (isset($row['product_id']) && (string) $row['product_id'] !== '') {
-            return (string) $row['product_id'];
+            return 'product:' . $row['product_id'];
         }
 
         return '';

@@ -1,534 +1,486 @@
 const assert = require('node:assert/strict');
-const hardal = require('../../hardalanalytics/views/js/hardal-events.js');
+const { test } = require('node:test');
+const { browser, cart, product, payload, element, flush, deferred } = require('./browser.cjs');
+const productPage = { page: 'product', productId: 3 };
+const listing = { page: 'search', list: { item_list_id: 'search', item_list_name: 'Results', products: ['3-7'] } };
+const confirmation = { config: { page: 'order-confirmation' }, path: '?key=private&id_cart=13&secure_key=abc&token=z&id_customer=7&lang=en' };
+const miniature = { dataset: { idProduct: '3', idProductAttribute: '7' } };
+const link = { tagName: 'A', parentNode: miniature };
+const granted = 'granted';
+const denied = 'denied';
+const account = { consent: granted, signedIn: true };
+const snapshot = b => b.requests.filter(r => r.route === 'snapshot' && r.data.scope !== 'cart');
+const privateCalls = b => b.requests.filter(r => r.data.consent);
 
-let passed = 0;
-let failed = 0;
-
-function check(condition, name) {
-  if (condition) {
-    passed += 1;
-    console.log('PASS ' + name);
-    return;
+test('single async tracker and same-origin POST bootstrap precede all snapshots', async () => {
+  const b = browser({ config: productPage, consent: () => granted });
+  await flush();
+  assert.equal(b.scriptsLoaded.length, 1);
+  const script = b.scriptsLoaded[0];
+  assert.equal(script.async, true);
+  assert.equal(script.src, 'https://analytics.example/tracker.js');
+  assert.deepEqual(script.attrs, { 'data-tenant-id': 'tenant', 'data-source-id': 'source',
+    'data-auto-track': 'true', 'data-spa': 'true', 'data-consent': granted });
+  assert.deepEqual(b.requests[0].data, { bootstrap: '1', scope_id: 'shop' });
+  for (const [i, { init }] of b.requests.entries()) {
+    assert.equal(init.method, 'POST');
+    assert.equal(init.mode, 'same-origin');
+    assert.equal(init.headers['X-Requested-With'], 'XMLHttpRequest');
+    if (i) assert.equal(init.headers['X-Hardal-Token'], 'session');
   }
-  failed += 1;
-  console.log('FAIL ' + name);
-}
+  const stale = browser({ respond: () => ({ ok: false }) });
+  await flush();
+  assert.equal(stale.scriptsLoaded.length, 0);
+  assert.equal(stale.requests.length, 1);
+});
 
-function checkDeep(actual, expected, name) {
-  try {
-    assert.deepEqual(actual, expected);
-    check(true, name);
-  } catch (error) {
-    check(false, name + '\n' + error.message);
+test('anonymous events work without consent or storage and with throwing getters', async () => {
+  for (const consent of [undefined, denied, granted]) {
+    const b = browser({ consent, blocked: consent === granted, config: { page: 'order' }, cart: cart(1) });
+    await flush();
+    assert.deepEqual(b.names(), ['begin_checkout']);
+    assert.equal(b.scriptsLoaded[0].attrs['data-consent'], consent || denied);
+    b.hide(false);
+    assert.deepEqual(b.writes, []);
+    assert.deepEqual(privateCalls(b), []);
   }
-}
+});
 
-function memoryStorage(seed) {
-  const data = Object.assign({}, seed || {});
-  return {
-    getItem(key) {
-      return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
-    },
-    removeItem(key) { delete data[key]; },
-    setItem(key, value) {
-      data[key] = String(value);
-    },
-  };
-}
-
-function fakeWindow() {
-  const timers = [];
-  return {
-    hrd: null,
-    prestashop: null,
-    document: {
-      readyState: 'complete',
-      getElementById() {
-        return null;
-      },
-      addEventListener() {},
-      querySelector() {
-        return null;
-      },
-      querySelectorAll() {
-        return [];
-      },
-    },
-    localStorage: memoryStorage(),
-    sessionStorage: memoryStorage(),
-    setTimeout(fn) {
-      timers.push(fn);
-      return timers.length;
-    },
-    addEventListener() {},
-    _timers: timers,
-    _flush() {
-      const queued = timers.splice(0, timers.length);
-      queued.forEach((fn) => fn());
-    },
-  };
-}
-
-function hatEvent(linkAction, quantity, lineQuantity) {
-  return {
-    reason: {
-      linkAction,
-      quantity,
-      idProduct: 3,
-      idProductAttribute: 0,
-      cart: {
-        products: [{
-          id_product: 3,
-          id_product_attribute: 0,
-          name: 'Hat',
-          reference: 'SKU-3',
-          quantity: lineQuantity,
-          price_with_reduction_without_tax: 10,
-          price_wt: 12,
-          price_amount: 12,
-          category_name: 'Accessories',
-          manufacturer_name: 'Hardal',
-        }],
-      },
-    },
-    resp: { quantity: lineQuantity },
-  };
-}
-
-async function main() {
-  console.log('\n# javascript events');
-
-  const calls = [];
-  let hrd = null;
-  const timers = [];
-  const queue = hardal.createQueue({
-    getHrd: () => hrd,
-    schedule: (fn) => timers.push(fn),
-    maxAttempts: 3,
-  });
-  queue.enqueue('view_item', { currency: 'EUR', value: 10, items: [{ item_id: 'SKU-3' }] });
-  queue.enqueue('add_to_cart', { currency: 'EUR', value: 20, items: [{ item_id: 'SKU-3' }] });
-  check(calls.length === 0, 'events wait until hrd.track is a function');
-  hrd = {};
-  timers.shift()();
-  check(calls.length === 0, 'an hrd object without track does not send');
-  hrd = {
-    track(name, payload) {
-      calls.push([name, payload.value]);
-    },
-  };
-  timers.shift()();
-  checkDeep(calls, [['view_item', 10], ['add_to_cart', 20]], 'queued events are sent once, in order');
-  timers.splice(0, timers.length).forEach((fn) => fn());
-  check(calls.length === 2, 'a later pump does not send the events again');
-
-  const local = memoryStorage();
-  const session = memoryStorage();
-  const guard = hardal.createPurchaseGuard({ localStorage: local, sessionStorage: session });
-  check(guard.alreadySent('XKBKNABJK') === false, 'a new transaction has not been sent');
-  guard.markSent('XKBKNABJK');
-  check(local.getItem(hardal.storageKey('XKBKNABJK')) === '1', 'purchase is stored in localStorage');
-  check(session.getItem(hardal.storageKey('XKBKNABJK')) === '1', 'purchase is stored in sessionStorage');
-  for (let i = 0; i < hardal.LIMIT; ++i) guard.markSent('entry-' + i);
-  check(!guard.alreadySent('XKBKNABJK') && guard.alreadySent('entry-99'), 'persistent receipt history is bounded');
-  const sessionOnly = hardal.createPurchaseGuard({
-    localStorage: memoryStorage(),
-    sessionStorage: memoryStorage({ [hardal.storageKey('ORD-2')]: '1' }),
-  });
-  check(sessionOnly.alreadySent('ORD-2') === true, 'sessionStorage alone blocks a reload');
-  const localOnly = hardal.createPurchaseGuard({
-    localStorage: memoryStorage({ [hardal.storageKey('ORD-3')]: '1' }),
-    sessionStorage: memoryStorage(),
-  });
-  check(localOnly.alreadySent('ORD-3') === true, 'localStorage alone blocks a cached reload');
-
-  const added = hardal.parseAddedItem(hatEvent('add-to-cart', 3, 5), 'EUR');
-  check(added.quantity === 3, 'add_to_cart quantity is the quantity just added');
-  check(added.fallback.value === 30, 'add_to_cart value excludes tax');
-  check(added.fallback.items[0].price === 10, 'add_to_cart price is tax-excluded');
-  check(added.fallback.items[0].item_sku === 'SKU-3', 'add_to_cart keeps the reference as item_sku');
-  check(hardal.parseAddedItem(hatEvent('delete-from-cart', 1, 1), 'EUR') === null, 'a removal is not an add_to_cart');
-  const removed = hardal.parseRemovedItem(hatEvent('delete-from-cart', 1, 0), 'EUR');
-  check(removed && removed.fallback.value === 10, 'remove_from_cart uses the tax-excluded price');
-  check(hardal.taxExcludedUnit({ price: '€12.00', price_amount: 12 }) === null, 'a formatted price is not treated as tax-excluded');
-  check(hardal.itemIdFromProduct === undefined, 'item id helper stays internal');
-
-  const cartShop = fakeWindow();
-  const requests = [];
-  let updateCart;
-  cartShop.prestashop = {
-    cart: hatEvent('add-to-cart', 2, 2).reason.cart,
-    on(name, fn) { if (name === 'updateCart') updateCart = fn; },
-  };
-  hardal.createBrowserApi(cartShop, {
-    autoBoot: false,
-    http: async (url, data) => {
-      if (data && data.scope === 'quantities') return { ok: true, products: [{ id_product: 3, quantity: 2 }] };
-      const quantity = Number(new URL(url).searchParams.get('quantity'));
-      requests.push(quantity);
-      return { currency: 'EUR', value: 10 * quantity, items: [{ quantity }] };
-    },
-  }).boot({ ready: true, currency: 'EUR', snapshotUrl: 'https://shop.example/snapshot', events: [] });
-  await new Promise(resolve => setImmediate(resolve));
-  const add = hatEvent('add-to-cart', 1, 3);
-  delete add.reason.quantity;
-  cartShop.prestashop.cart = add.reason.cart;
-  updateCart(add);
-  checkDeep(requests, [1], 'adding one to two sends one to the snapshot');
-  const deletion = { linkAction: 'delete-from-cart', idProduct: 3 };
-  updateCart({ reason: deletion, resp: { quantity: 0, cart: { products: [] } } });
-  checkDeep(requests, [1, 3], 'deleting the line sends all three removed units');
-  updateCart({ reason: { linkAction: 'add-to-cart', idProduct: 3 }, resp: { quantity: 4 } });
-  updateCart({ reason: deletion, resp: { ok: true } });
-  checkDeep(requests, [1, 3, 4, 4], 'first add and Hummingbird deletion without a response cart use four units');
-
-  const queued = [];
-  const lineQueue = { enqueue(name, payload) { queued.push({ name, payload }); } };
-  await hardal.onUpdateCart(hatEvent('add-to-cart', 2, 5), {
-    currency: 'EUR',
-    snapshotUrl: 'https://shop.example/snapshot?ajax=1',
-  }, lineQueue, async () => ({
-    ok: true,
-    payload: {
-      currency: 'EUR',
-      value: 16,
-      items: [{ item_id: 'SKU-3', item_name: 'Hat', item_brand: 'Hardal', item_category: 'Accessories', price: 8, quantity: 2 }],
-    },
-  }));
-  check(queued[0].name === 'add_to_cart' && queued[0].payload.value === 16, 'the server snapshot wins over a taxed cart price');
-
-  queued.length = 0;
-  await hardal.onUpdateCart(hatEvent('add-to-cart', 2, 5), {
-    currency: 'EUR',
-    snapshotUrl: 'https://shop.example/snapshot?ajax=1',
-  }, lineQueue, async () => {
-    throw new Error('down');
-  });
-  check(queued[0].payload.value === 20, 'a failed snapshot falls back to the tax-excluded cart price');
-
-  queued.length = 0;
-  await hardal.onUpdateCart(hatEvent('add-to-cart', 1, 1), {
-    currency: 'EUR', snapshotUrl: '/snapshot',
-  }, lineQueue, async () => ({ ok: false, denied: true }));
-  check(!queued.length, 'price denial prevents fallback to cached numeric price');
-
-  const formatted = hatEvent('add-to-cart', 1, 1);
-  delete formatted.reason.cart.products[0].price_with_reduction_without_tax;
-  formatted.reason.cart.products[0].price = '€12.00';
-  queued.length = 0;
-  const skipped = await hardal.onUpdateCart(formatted, {
-    currency: 'EUR',
-    snapshotUrl: 'https://shop.example/snapshot?ajax=1',
-  }, lineQueue, async () => {
-    throw new Error('down');
-  });
-  check(skipped === false && queued.length === 0, 'without a tax-excluded price, nothing is sent');
-
-  await hardal.onUpdateCart(hatEvent('delete-from-cart', 1, 1), {
-    currency: 'EUR',
-  }, lineQueue, async () => {
-    throw new Error('unused');
-  });
-  check(queued[0].name === 'remove_from_cart', 'delete-from-cart queues remove_from_cart');
-
-  const purchaseCalls = [];
-  const win = fakeWindow();
-  const api = hardal.createBrowserApi(win, {
-    autoBoot: false,
-    maxAttempts: 5,
-    getHrd: () => win.hrd,
-    schedule: (fn) => win._timers.push(fn),
-    http: async (url) => {
-      if (String(url).indexOf('authevent') !== -1) {
-        return { ok: true, events: [{ name: 'login', id: 'login1', receipt: 'claim', ttl: 58, payload: { method: 'PrestaShop' } }] };
-      }
-      if (String(url).indexOf('identity') !== -1) {
-        return { ok: true, userId: '7', traits: { email: 'alex@example.com', firstName: 'Alex', phone: '' } };
-      }
-      return { ok: false };
-    },
-  });
-  const viewPayload = { currency: 'EUR', value: 10, items: [{ item_id: 'SKU-3', item_name: 'Hat', price: 10, quantity: 1 }] };
-  const purchasePayload = {
-    transaction_id: 'XKBKNABJK',
-    value: 20,
-    currency: 'EUR',
-    tax: 4,
-    shipping: 5,
-    items: viewPayload.items,
-  };
-  api.boot({
-    ready: true,
-    currency: 'EUR',
-    snapshotUrl: '',
-    authUrl: 'https://shop.example/authevent',
-    identityUrl: 'https://shop.example/identity',
-    identify: true,
-    events: [{ name: 'view_item', payload: viewPayload }],
-  });
-  check(purchaseCalls.length === 0, 'boot does not send before the tracker exists');
-  check(api.trackPurchase(purchasePayload) === true, 'the first purchase is accepted');
-  check(api.trackPurchase(purchasePayload) === false, 'a second purchase call for the same transaction is ignored');
-  win.hrd = {
-    _consent: 'denied',
-    track(name, payload) {
-      purchaseCalls.push(name + ':' + (payload.transaction_id || payload.value || ''));
-    },
-    consent(state) {
-      this._consent = state;
-    },
-    consentStatus() {
-      return { data: { consent: this._consent } };
-    },
-    identify(userId, traits) {
-      purchaseCalls.push('identify:' + userId + ':' + (traits.email || '') + ':' + (traits.phone || ''));
-    },
-  };
-  win._flush();
-  await Promise.resolve();
-  await Promise.resolve();
-  check(purchaseCalls.indexOf('view_item:10') !== -1, 'view_item is sent');
-  check(purchaseCalls.indexOf('purchase:XKBKNABJK') !== -1, 'purchase is sent after view_item');
-  check(purchaseCalls.indexOf('view_item:10') < purchaseCalls.indexOf('purchase:XKBKNABJK'), 'page events stay ahead of purchase');
-  check(purchaseCalls.filter((entry) => entry.indexOf('purchase:') === 0).length === 1, 'purchase is sent once');
-  check(purchaseCalls.some((entry) => entry.indexOf('login:') === 0 || entry === 'login:'), 'login is queued from the auth endpoint');
-
-  const reloaded = hardal.createBrowserApi(win, {
-    autoBoot: false,
-    getHrd: () => win.hrd,
-    schedule: (fn) => win._timers.push(fn),
-    http: async () => ({ ok: false }),
-  });
-  check(reloaded.trackPurchase(purchasePayload) === false, 'a reloaded confirmation does not send the purchase again');
-
-  check(hardal.normalizeConsent({ accepted: true }) === 'granted', 'a PrestaShop-style accepted flag maps to granted');
-  check(hardal.normalizeConsent({ accepted: false }) === 'denied', 'a rejected flag maps to denied');
-  check(hardal.normalizeConsent('granted') === 'granted', 'granted passes through');
-  check(hardal.normalizeConsent('nope') === null, 'unknown consent values are ignored');
-
-  const consentLog = [];
-  const consentWindow = fakeWindow();
-  consentWindow.hrd = {
-    _consent: 'denied',
-    track() {},
-    consent(state) {
-      this._consent = state;
-      consentLog.push('consent:' + state);
-    },
-    consentStatus() {
-      return { data: { consent: this._consent } };
-    },
-    identify(userId, traits) {
-      consentLog.push('identify:' + userId + ':' + traits.email + ':' + (traits.phone === undefined));
-    },
-  };
-  let identityCalls = 0;
-  const consented = hardal.createBrowserApi(consentWindow, {
-    autoBoot: false,
-    getHrd: () => consentWindow.hrd,
-    schedule: (fn) => consentWindow._timers.push(fn),
-    http: async (url) => {
-      if (String(url).indexOf('identity') !== -1) {
-        identityCalls += 1;
-        return { ok: true, userId: '7', traits: { email: 'alex@example.com', phone: '', city: 'Paris' } };
-      }
-      return { ok: false, event: null };
-    },
-  });
-  consented.boot({
-    ready: true,
-    identify: true,
-    identityUrl: 'https://shop.example/identity',
-    authUrl: '',
-    events: [],
-  });
-  await Promise.resolve();
-  check(identityCalls === 0, 'identify is not called while consent is denied');
-  check(consented.consent('granted') === true, 'the consent bridge accepts granted');
-  consentWindow._flush();
-  await Promise.resolve();
-  await Promise.resolve();
-  check(consentLog.indexOf('consent:granted') !== -1, 'the bridge calls hrd.consent("granted")');
-  check(consentLog.some((entry) => entry.indexOf('identify:7:alex@example.com:true') === 0), 'identify runs after consent is granted and drops empty traits');
-  const before = identityCalls;
-  consented.consent('granted');
-  await Promise.resolve();
-  await Promise.resolve();
-  check(identityCalls === before, 'identify is not repeated for the same granted customer');
-
-  identityCalls = 0;
-  const deniedWindow = fakeWindow();
-  deniedWindow.hrd = {
-    _consent: 'granted',
-    track() {},
-    consent(state) {
-      this._consent = state;
-    },
-    consentStatus() {
-      return { data: { consent: this._consent } };
-    },
-    identify() {
-      identityCalls += 1;
-    },
-  };
-  const off = hardal.createBrowserApi(deniedWindow, {
-    autoBoot: false,
-    getHrd: () => deniedWindow.hrd,
-    schedule: (fn) => deniedWindow._timers.push(fn),
-    http: async () => ({ ok: true, userId: '7', traits: { email: 'alex@example.com' } }),
-  });
-  off.boot({ ready: true, identify: false, identityUrl: 'https://shop.example/identity', events: [] });
-  deniedWindow._flush();
-  await Promise.resolve();
-  check(identityCalls === 0, 'identify stays off when the module switch is off');
-
-  const shipping = hardal.checkoutPayload({
-    currency: 'EUR',
-    value: 20,
-    coupon: 'WELCOME10',
-    items: [{ item_id: 'SKU-3', price: 10, quantity: 2 }],
-  }, { shipping_tier: 'Next-day' });
-  check(shipping.value === 20 && shipping.shipping_tier === 'Next-day' && shipping.coupon === 'WELCOME10', 'add_shipping_info keeps the items value and adds the carrier');
-  check(shipping.shipping === undefined && shipping.tax === undefined, 'checkout payload does not fold shipping into the event total');
-  const shop = fakeWindow();
-  const handlers = {};
-  const tracked = [];
-  shop.hrd = { track: (name, payload) => tracked.push([name, payload]) };
-  shop.prestashop = { on(name, fn) { handlers[name] = fn; } };
-  shop.document.addEventListener = (name, fn) => { handlers[name] = fn; };
-  const link = (id, attr) => ({
-    tagName: 'A',
-    getAttribute: (name) => name === 'data-id-product' ? id : attr,
-  });
-  const links = [link('9', '0'), link('4', '7'), link('3', '0')];
-  shop.document.querySelectorAll = () => links;
-  const meta = { item_list_id: 'search', item_list_name: 'Search Results' };
-  const refreshed = { ...meta, items: [{ item_id: 'NEW', index: 0 }, { item_id: 'HAT', index: 1 }] };
-  const listingConfig = {
-    ready: true, snapshotUrl: '/snapshot',
-    list: { ...meta, map: { '3:0': 0, '5:0': 1 } },
-    events: [{ name: 'view_item_list', payload: { ...meta, items: [{ item_id: 'HAT', index: 0 }] } }],
-  };
-  shop.document.readyState = 'loading';
-  const lateConfig = { ...listingConfig, events: listingConfig.events.slice() };
-  lateConfig.events.push({ name: 'search', payload: { search_term: 'hat' } });
-  const lateApi = hardal.createBrowserApi(shop, {
-    http: async () => ({ ok: true, payload: refreshed, productKeys: ['4:7', '3:0'] }),
-  });
-  shop.document.getElementById = id => id === 'hardalanalytics-config'
-    ? { textContent: JSON.stringify(lateConfig) } : null;
-  shop.document.readyState = 'interactive';
-  handlers.DOMContentLoaded?.();
-  checkDeep(tracked.map(([name]) => name), ['view_item_list', 'search'], 'late listing boots at DOMContentLoaded');
-  lateApi.bootFromPage();
-  handlers.click({ target: links[2] });
-  handlers.clickQuickView({ idProduct: 3 });
-  const initial = { ...meta, items: listingConfig.events[0].payload.items };
-  checkDeep(tracked, [
-    ['view_item_list', initial], ['search', { search_term: 'hat' }],
-    ['select_item', initial], ['select_item', initial],
-  ], 'one initial listing and search, with click and quick view using the late map');
-  tracked.length = 0;
-  handlers.updateProductList();
-  await new Promise(resolve => setImmediate(resolve));
-  handlers.click({ target: links[1] });
-  checkDeep(tracked, [
-    ['view_item_list', refreshed],
-    ['select_item', { ...meta, items: [refreshed.items[0]] }],
-  ], 'AJAX refresh updates the late list and click map');
-  tracked.length = 0;
-  hardal.createBrowserApi(shop, {
-    autoBoot: false,
-    http: async () => ({ ok: true, payload: refreshed, productKeys: ['4:7', '3:0'] }),
-  }).boot(listingConfig);
-  handlers.updateProductList();
-  await new Promise(resolve => setImmediate(resolve));
-  handlers.click({ target: links[1] });
-  handlers.clickQuickView({ id_product: 3, id_product_attribute: 8 });
-  handlers.clickQuickView({ idProduct: 5 });
-  checkDeep(listingConfig.list.map, { '4:7': 0, '3:0': 1 }, 'refresh replaces stale keys and skips unavailable products');
-  checkDeep(tracked.slice(1), [
-    ['view_item_list', refreshed],
-    ['select_item', { ...meta, items: [refreshed.items[0]] }],
-    ['select_item', { ...meta, items: [refreshed.items[1]] }],
-  ], 'click and quick view use refreshed products and positions including the :0 fallback');
-  const miniature = { tagName: 'ARTICLE', dataset: { idProduct: '4', idProductAttribute: '7' } };
-  const quickLink = {
-    tagName: 'A', parentNode: miniature,
-    getAttribute: (key) => key === 'data-link-action' ? 'quickview' : null,
-  };
-  tracked.length = 0;
-  handlers.click({ target: quickLink });
-  handlers.clickQuickView({ dataset: { idProduct: 4, idProductAttribute: 7 } });
-  checkDeep(tracked, [['select_item', { ...meta, items: [refreshed.items[0]] }]], 'Classic quick view counts once even before preventDefault');
-  const button = {
-    tagName: 'BUTTON', dataset: {}, parentNode: miniature,
-    closest: (selector) => selector === '[data-id-product]' ? miniature : null,
-  };
-  for (const source of [miniature, button]) {
-    tracked.length = 0;
-    handlers.clickQuickView(source);
-    handlers.click({ target: button });
-    checkDeep(tracked, [['select_item', { ...meta, items: [refreshed.items[0]] }]], 'Hummingbird quick view counts once for ' + source.tagName);
+test('late tracker drains bounded queue after fast polling and uses latest bridge decision', async () => {
+  const b = browser({ ...account, late: true, consent: denied, blocked: true });
+  await flush();
+  b.consent(granted);
+  for (let i = 0; i < 125; i++) {
+    b.timers.shift().fn();
+    b.doc.emit('click', { target: { closest: () => ({ dataset: { promotionId: String(i) } }) } });
   }
+  assert.equal(b.timers[0].ms, 2000);
+  b.load();
+  b.timers.shift().fn();
+  await flush();
+  assert.equal(b.hits.length, 100);
+  assert.equal(b.hits[0][1].promotion_id, '25');
+  assert.equal(b.state.status, granted);
+  assert.equal(b.identities.length, 1);
+});
 
+test('psgdpr accepts only Hardal checkbox, CMP events and direct tracker calls revoke', async () => {
+  const b = browser({ signedIn: true });
+  await flush();
+  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_1', checked: true } });
+  assert.deepEqual(privateCalls(b), []);
+  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_19', checked: true } });
+  await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(b.identities)), [['7', { phone: 1234 }]]);
+  b.ps.emit('updateConsent', { analytics_storage: denied });
+  assert.equal(b.state.status, denied);
+  b.win.emit('cookieConsent', { detail: { accepted: true } });
+  b.win.hrd.consent(denied);
+  await flush();
+  assert.equal(b.state.status, denied);
+  assert.equal(b.identities.length, 1);
+});
 
-  const selected = hardal.selectItemPayload({
-    item_list_id: 'search',
-    item_list_name: 'Search Results',
-    items: [{ item_id: 'SKU-3', index: 0 }, { item_id: 'SKU-4', index: 1 }],
-  }, 1);
-  checkDeep(selected.items[0].item_id, 'SKU-4', 'select_item uses the clicked list index');
-  checkDeep(hardal.accountPayload('sign_up'), { method: 'PrestaShop' }, 'sign_up uses the PrestaShop method');
-  checkDeep(hardal.nonEmptyTraits({ email: 'a@b.c', phone: '', city: 'Paris' }), { email: 'a@b.c', city: 'Paris' }, 'empty traits are removed');
+test('revocation drops pending identity and account/refund snapshots', async () => {
+  const id = deferred(), claims = deferred();
+  const b = browser({ ...account, respond(route, data) {
+    if (data.consent) return route === 'identity' ? id.promise : claims.promise;
+  } });
+  await flush();
+  assert.equal(privateCalls(b).length, 2);
+  b.consent(denied);
+  id.resolve({ ok: true, userId: 7 });
+  claims.resolve({ events: [{ name: 'refund', payload }] });
+  await flush();
+  assert.deepEqual(b.identities, []);
+  assert.deepEqual(b.hits, []);
+});
 
-  const docs = hardal.buildCommercePayload('USD', [
-    { item_id: 'JKT-WIND-M', item_name: 'StormShield Windbreaker', item_brand: 'North', item_category: 'Apparel', item_sku: 'JKT-WIND-M', price: 79.99, quantity: 1 },
-    { item_id: 'SNK-URBAN-10', item_name: 'UrbanGlide Sneakers', item_brand: 'Urban', item_category: 'Footwear', item_sku: 'SNK-URBAN-10', price: 134.99, quantity: 1 },
-  ], { transaction_id: 'ORD-20260615-7891' });
-  check(docs.value === 214.98, 'purchase value is the sum of item prices');
-  check(docs.tax === undefined && docs.shipping === undefined, 'the item builder does not invent tax or shipping');
+test('late identify response cannot restore a revoked grant', async () => {
+  const wait = deferred();
+  const b = browser({ ...account, identify: state => wait.promise.then(() => { state.status = granted; }) });
+  await flush();
+  assert.equal(b.identities.length, 1);
+  b.consent(denied);
+  wait.resolve();
+  await flush();
+  assert.equal(b.state.status, denied);
+});
 
-  const blocked = fakeWindow();
-  for (const key of ['localStorage', 'sessionStorage']) {
-    Object.defineProperty(blocked, key, { get() { throw new Error('SecurityError'); } });
+test('out-of-order grants and denials converge to latest choice', async () => {
+  for (const choice of [granted, denied]) {
+    const wait = deferred();
+    let pause = false;
+    const b = browser({ signedIn: true, signal(value, state) {
+      if (pause) return wait.promise.then(() => { state.status = value; });
+      state.status = value;
+    } });
+    await flush();
+    if (choice === granted) {
+      b.consent(granted);
+      await flush();
+      b.identities.length = 0;
+    }
+    pause = true;
+    b.consent(choice === granted ? denied : granted);
+    pause = false;
+    b.consent(choice);
+    await flush();
+    wait.resolve();
+    await flush();
+    assert.equal(b.state.status, choice);
+    assert.equal(b.identities.length, choice === granted ? 1 : 0);
   }
-  Object.defineProperty(blocked.document, 'cookie', { get() { throw new Error('SecurityError'); } });
-  const late = hardal.createBrowserApi(blocked, { autoBoot: false, maxAttempts: 1 });
-  late.consent('granted');
-  late.consent('denied');
-  late.boot({ ready: true, events: [{ name: 'view_item', payload: viewPayload }] });
-  late.trackPurchase(purchasePayload);
-  check(!late.trackPurchase(purchasePayload), 'blocked storage retains in-memory purchase guard');
-  blocked._flush();
-  const delayed = [];
-  blocked.hrd = { consent: s => delayed.push(s), track: n => delayed.push(n) };
-  blocked._flush();
-  blocked._flush();
-  checkDeep(delayed, ['denied', 'view_item', 'purchase'], 'latest consent precedes late tracker drain even with denied getters');
-  check(!late.trackPurchase(purchasePayload) && delayed.length === 3, 'blocked storage suppresses purchase after handoff');
-  check(hardal.normalizeConsent({ accepted: 'false' }) !== 'granted', 'string false cannot authorize identity');
-  check(hardal.normalizeConsent({ accepted: true, analytics_storage: 'denied' }) === 'denied', 'analytics choice takes priority');
-  checkDeep(hardal.nonEmptyTraits({ phone: '+33 10', country: 'FR' }), { phone: 3310, country: 'FR' }, 'phone uses numeric contract');
-  const stalled = hardal.createQueue({ getHrd: () => null, schedule() {} });
-  for (let i = 0; i < 500; i++) stalled.enqueue('select_item', { i });
-  check(stalled.pending().length <= 100, 'unavailable tracker backlog is bounded');
-  updateCart({ reason: deletion, resp: { ok: true } });
-  checkDeep(requests, [1, 3, 4, 4], 'duplicate deletion has no delta');
-  await require('./round-four.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload, hatEvent });
-  await require('./round-three.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload, hatEvent });
-  await require('./privacy.cjs')({ hardal, check, checkDeep, fakeWindow });
-  await require('./recovery.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload });
-  await require('./delivery.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload });
-  await require('./storefront.cjs')({ hardal, check, checkDeep, fakeWindow, hatEvent, viewPayload, listingConfig });
+});
 
-  console.log('\n' + passed + ' passed, ' + failed + ' failed');
-  if (failed) {
-    process.exit(1);
+test('claims only after signed-in grant and once per decision', async () => {
+  const claims = ['login', 'sign_up', 'refund', 'add_to_wishlist'].map(name => ({ name, payload }));
+  for (const options of [{ signedIn: true }, { consent: granted }, account]) {
+    const b = browser({ ...options, claims });
+    await flush();
+    b.timers.shift().fn();
+    await flush();
+    assert.deepEqual(b.names(), options === account ? claims.map(e => e.name) : []);
   }
-}
+});
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
+test('bfcache discards stale queued events and verifies consent before identity', async () => {
+  let decision = granted;
+  const b = browser({ ...account, config: productPage, consent: () => decision, blocked: true });
+  await flush();
+  b.hide(true);
+  decision = denied;
+  b.show();
+  assert.equal(b.state.status, denied);
+  await flush();
+  assert.equal(b.identities.length, 1);
+  assert.deepEqual(b.names(), ['view_item']);
+  const late = browser({ config: productPage, late: true });
+  await flush();
+  late.hide(true);
+  late.show();
+  late.load();
+  await flush();
+  assert.deepEqual(late.hits, []);
+});
+
+test('combination query, hash precedence, repeated product events and reload', async () => {
+  for (const [path, attributes] of [['?group[1]=5&group[2]=9', '5,9'], ['?group[1]=5#/8-color-red/4-size-m', '8,4']]) {
+    const b = browser({ config: productPage, path });
+    await flush();
+    assert.equal(snapshot(b)[0].data.attributes, attributes);
+    b.ps.emit('updatedProduct', { id_product_attribute: 8 });
+    b.ps.emit('updatedProduct', { id_product_attribute: 8 });
+    await flush();
+    assert.deepEqual(b.names(), ['view_item', 'view_item']);
+    assert.equal(snapshot(b)[1].data.id_product_attribute, '8');
+  }
+  const reload = browser({ config: productPage, navigation: 'reload' });
+  await flush();
+  assert.deepEqual(reload.names(), []);
+});
+
+test('search and synchronous exact-combination click, Classic and Hummingbird quick view', async () => {
+  const b = browser({ config: listing, path: '?s=red+hat' });
+  await flush();
+  assert.deepEqual(b.hits[0], ['search', { search_term: 'red hat' }]);
+  assert.equal(b.hits[1][0], 'view_item_list');
+  b.doc.emit('click', { target: link });
+  assert.deepEqual(b.hits[2], ['select_item', b.hits[1][1]]);
+  b.ps.emit('clickQuickView', { jquery: true, 0: miniature });
+  b.ps.emit('clickQuickView', miniature);
+  await flush();
+  b.ps.emit('clickQuickView', { closest: () => miniature });
+  await flush();
+  b.ps.emit('clickQuickView', { idProduct: 3, idProductAttribute: 9 });
+  assert.equal(b.names().filter(n => n === 'select_item').length, 3);
+  const email = browser({ config: listing, path: '?s=user%40example.com' });
+  await flush();
+  assert.deepEqual(email.names(), ['view_item_list']);
+});
+
+test('stale and empty lists never overwrite the current selection', async () => {
+  const slow = deferred();
+  const b = browser({ config: listing, respond(route, data) {
+    if (data.products === '3-7') return slow.promise;
+    if (data.products === '4-0') return { ok: true, productKeys: ['4:0'], payload: { items: [{ item_id: 'NEW' }] } };
+  } });
+  await flush();
+  b.state.nodes = [{ dataset: { idProduct: '4' } }];
+  b.ps.emit('updateProductList');
+  await flush();
+  slow.resolve({ ok: true, productKeys: ['3:7'], payload: { items: [product] } });
+  await flush();
+  b.ps.emit('clickQuickView', { idProduct: 4, idProductAttribute: 7 });
+  b.ps.emit('clickQuickView', { idProduct: 4 });
+  b.state.nodes = [];
+  b.ps.emit('updateProductList');
+  b.ps.emit('updateProductList');
+  await flush();
+  assert.deepEqual(b.hits.map(e => e[1].items[0].item_id), ['NEW', 'NEW']);
+  assert.equal(snapshot(b).length, 2);
+});
+
+test('promotion intersection and third-party wishlist confirmations deduplicate', async () => {
+  const promo = { dataset: { promotionId: 'A', promotionName: 'Sale', creativeName: 'Hero', creativeSlot: 'top' } };
+  const b = browser({ promos: [promo] });
+  await flush();
+  assert.equal(b.state.observed, promo);
+  const entry = { isIntersecting: true, target: promo };
+  b.state.intersect([entry, entry]);
+  b.doc.emit('click', { target: { closest: () => promo } });
+  b.ps.emit('addedToWishlist', { idProduct: 3 });
+  await flush();
+  b.ps.emit('addToWishlist', { idProduct: 3 });
+  b.ps.emit('addedToWishlist', { success: false, idProduct: 4 });
+  await flush();
+  assert.deepEqual(b.names(), ['view_promotion', 'select_promotion', 'add_to_wishlist']);
+  assert.deepEqual(b.hits[0][1], { promotion_id: 'A', promotion_name: 'Sale', creative_name: 'Hero', creative_slot: 'top' });
+});
+
+test('only one pending selection transfers, only after consent, never other queued events', async () => {
+  for (const consent of [undefined, denied, granted]) {
+    const b = browser({ config: listing, consent, late: true, path: '?s=hat' });
+    await flush();
+    b.doc.emit('click', { target: link });
+    b.hide(false);
+    const next = browser({ store: b.store, consent });
+    await flush();
+    assert.deepEqual(next.names(), consent === granted ? ['select_item'] : []);
+    assert.equal(next.store.size, 0);
+    if (consent !== granted) assert.deepEqual(b.writes, []);
+  }
+});
+
+test('confirmation and password reset remove credentials before loading and preserve current URL forms', async () => {
+  for (const page of ['order-confirmation', 'password']) {
+    const forms = [element(), element({ action: '#account' }), element({ action: '/other' })];
+    const b = browser({ ...confirmation, config: { page }, forms });
+    await flush();
+    assert.equal(b.win.location.search, '?lang=en');
+    assert.equal(b.scriptsLoaded.length, 1);
+    assert.match(forms[0].attrs.action, /key=private/);
+    assert.match(forms[1].attrs.action, /token=z.*#account/);
+    assert.equal(forms[2].attrs.action, '/other');
+    assert.equal(snapshot(b).length, Number(page === 'order-confirmation'));
+    assert.deepEqual(b.writes, []);
+  }
+  const links = browser({ links: [{ href: '/cart?token=abc' }] });
+  await flush();
+  assert.equal(links.scriptsLoaded[0].attrs['data-auto-track'], 'false');
+});
+
+test('pending purchase transfers once with consent and browser guard prevents refetch', async () => {
+  for (const consent of [granted, denied, undefined]) {
+    const wait = deferred();
+    const b = browser({ ...confirmation, consent, respond: (_, data) => data.scope === 'purchase' && wait.promise });
+    await flush();
+    assert.equal(snapshot(b)[0].data.proof.length, 64);
+    b.hide(false);
+    assert.doesNotMatch(JSON.stringify([...b.store]), /private/);
+    const next = browser({ consent, store: b.store });
+    await flush();
+    assert.deepEqual(next.names(), consent === granted ? ['purchase'] : []);
+    wait.resolve({ ok: true, payload });
+    await flush();
+    assert.deepEqual(b.hits, []);
+    if (consent === granted) {
+      const reload = browser({ ...confirmation, consent, store: b.store });
+      await flush();
+      assert.equal(snapshot(reload).length, 0);
+    } else assert.deepEqual(b.writes, []);
+  }
+});
+
+test('Classic and Hummingbird successful deltas use customized lines and server precision', async () => {
+  const b = browser({ cart: cart(1, '3:7:9') });
+  await flush();
+  b.state.cart = cart(4, '3:7:9');
+  const classic = { reason: { upUrl: '/up', downUrl: '/down' },
+    resp: { success: true, id_product: 3, id_product_attribute: 7, id_customization: 9, quantity: 4 } };
+  b.ps.emit('updateCart', classic);
+  await flush();
+  b.ps.emit('updateCart', classic);
+  await flush();
+  b.state.cart = cart(3, '3:7:9');
+  b.ps.emit('updateCart', { reason: { idProduct: 3, idProductAttribute: 7, idCustomization: 9 },
+    resp: { cart: { products: [{ id_product: 3, id_product_attribute: 7, id_customization: 9, quantity: 3 }] } } });
+  await flush();
+  b.state.cart = cart(0);
+  b.ps.emit('updateCart', { reason: { linkAction: 'delete-from-cart', idProduct: 3, idProductAttribute: 7, idCustomization: 9 },
+    resp: { success: true, cart: { products: [] } } });
+  await flush();
+  assert.deepEqual(b.hits.map(([name, p]) => [name, p.value, p.items[0].quantity]), [
+    ['add_to_cart', 3.705, 3], ['remove_from_cart', 1.235, 1], ['remove_from_cart', 3.705, 3],
+  ]);
+});
+
+test('skips ambiguous baseline, mismatched response and failed changes', async () => {
+  const b = browser({ cart: cart(2) });
+  b.ps.emit('updateCart', { resp: { id_product: 3, quantity: 2 } });
+  await flush();
+  b.state.cart = cart(4);
+  b.ps.emit('updateCart', { resp: { id_product: 3, id_product_attribute: 7, quantity: 3 } });
+  await flush();
+  b.ps.emit('updateCart', { resp: { hasError: true, id_product: 3, quantity: 4 } });
+  await flush();
+  assert.deepEqual(b.names(), []);
+});
+
+test('checkout and cart pages, carrier and payment IDs deduplicate duplicate theme events', async () => {
+  const b = browser({ config: { page: 'order' }, cart: cart(2), consent: granted });
+  await flush();
+  const carrier = { name: 'delivery_option[2]', value: '3,', labels: [{ querySelector: () => ({ textContent: 'Fast' }) }] };
+  const payment = { name: 'payment-option', id: 'payment-option-1', labels: [{ textContent: 'Card' }] };
+  b.state.inputs['input[name^="delivery_option"]:checked'] = carrier;
+  b.state.inputs['input[name="payment-option"]:checked'] = payment;
+  b.doc.emit('change', { target: carrier });
+  b.ps.emit('updatedDeliveryForm');
+  b.doc.emit('change', { target: payment });
+  b.ps.emit('termsUpdated');
+  carrier.value = '4,';
+  payment.id = 'payment-option-2';
+  b.ps.emit('updatedDeliveryForm');
+  b.ps.emit('termsUpdated');
+  assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info', 'add_payment_info', 'add_shipping_info', 'add_payment_info']);
+  assert.equal(b.hits[1][1].shipping_tier, 'Fast');
+  assert.equal(b.hits[2][1].payment_type, 'Card');
+  assert.equal(b.hits[0][1].coupon, 'SAVE');
+  const repeat = browser({ config: { page: 'order' }, cart: cart(2), consent: granted, store: b.store });
+  const view = browser({ config: { page: 'cart' }, cart: cart(2) });
+  await flush();
+  assert.deepEqual(repeat.names(), []);
+  assert.deepEqual(view.names(), ['view_cart']);
+  assert.equal(view.hits[0][1].coupon, undefined);
+});
+
+test('add-to-cart accepts a first cart and coalesces duplicate theme updates', async () => {
+  const b = browser({ cart: cart(0, '3:7:0', 0) });
+  await flush();
+  b.state.cart = cart(2);
+  const event = { reason: { idProduct: '3', idProductAttribute: '7', linkAction: 'add-to-cart', quantity: 2 },
+    resp: { success: true, quantity: 2, cart: { products: [{ id: '3', id_product_attribute: '7', quantity: 2 }] } } };
+  b.ps.emit('updateCart', event);
+  b.ps.emit('updateCart', event);
+  await flush();
+  assert.deepEqual(b.names(), ['add_to_cart']);
+  assert.equal(b.hits[0][1].value, 2.47);
+});
+
+test('purchase pending during bootstrap gets just one next-page attempt', async () => {
+  const wait = deferred();
+  const b = browser({ ...confirmation, consent: granted, respond: (_, data) => data.bootstrap && wait.promise });
+  await flush();
+  b.hide(false);
+  const next = browser({ consent: granted, store: b.store, respond: (_, data) => data.scope === 'purchase' && wait.promise });
+  await flush();
+  assert.equal(snapshot(next)[0].data.id_cart, '13');
+  next.hide(false);
+  const last = browser({ consent: granted, store: b.store });
+  await flush();
+  assert.equal(snapshot(last).length, 0);
+});
+
+test('late tracker selection drops on revocation or a different private currency', async () => {
+  for (const revoke of [false, true]) {
+    const b = browser({ config: listing, consent: granted, late: true, respond: (_, data) =>
+      data.bootstrap && { ok: true, token: 'session', currency: 'USD' } });
+    await flush();
+    b.doc.emit('click', { target: link });
+    if (revoke) b.consent(denied);
+    b.hide(false);
+    assert.equal(b.store.size, revoke ? 0 : 1);
+    const next = browser({ store: b.store, consent: granted, respond: (_, data) =>
+      data.bootstrap && { ok: true, token: 'session', currency: 'EUR' } });
+    await flush();
+    assert.deepEqual(next.hits, []);
+  }
+});
+
+test('new CMP denial during bfcache bootstrap beats stale saved grant', async () => {
+  const wait = deferred();
+  let restoring = false;
+  const b = browser({ ...account, consent: () => granted,
+    respond: (_, data) => restoring && data.bootstrap && wait.promise });
+  await flush();
+  b.hide(true);
+  restoring = true;
+  b.show();
+  b.consent(denied);
+  wait.resolve({ ok: true, signedIn: true, token: 'new' });
+  await flush();
+  assert.equal(b.state.status, denied);
+  assert.equal(b.identities.length, 1);
+});
+
+test('token expiry invalidates outstanding identity and does not replay a stale claim', async () => {
+  const wait = deferred();
+  const b = browser({ ...account, respond(route, data) {
+    if (route === 'identity') return wait.promise;
+    if (route === 'authevent' && data.consent) return { error: 'token' };
+  } });
+  await flush();
+  wait.resolve({ ok: true, userId: 8 });
+  await flush();
+  assert.equal(b.requests.filter(r => r.data.bootstrap).length, 2);
+  assert.equal(privateCalls(b).length, 2);
+  assert.deepEqual(b.identities, []);
+});
+
+test('anonymous checkout step redirects and reloads suppress duplicate starts', async () => {
+  const config = { page: 'order' };
+  const redirected = browser({ config, cart: cart(1), path: 'order', referrer: 'https://shop.example/order?step=1' });
+  const reload = browser({ config, cart: cart(1), navigation: 'reload' });
+  await flush();
+  assert.deepEqual(redirected.hits, []);
+  assert.deepEqual(reload.hits, []);
+});
+
+test('failed cart snapshot can retry the same shipping choice with refreshed prices', async () => {
+  const b = browser({ config: { page: 'order' }, cart: { ok: false } });
+  await flush();
+  const carrier = { name: 'delivery_option[2]', value: '3,', labels: [{ querySelector: () => ({ textContent: 'Fast' }) }] };
+  b.doc.emit('change', { target: carrier });
+  await flush();
+  assert.deepEqual(b.hits, []);
+  b.state.cart = cart(2);
+  b.doc.emit('change', { target: carrier });
+  await flush();
+  assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info']);
+  assert.equal(b.hits[1][1].value, 2.47);
+});
+
+test('restored list refreshes private prices without another impression', async () => {
+  let price = 1;
+  const b = browser({ config: listing, respond(route, data) {
+    if (data.scope === 'list') return { ok: true, productKeys: ['3:7'], payload: { items: [{ ...product, price }] } };
+  } });
+  await flush();
+  b.hide(true);
+  price = 2;
+  b.show();
+  await flush();
+  b.doc.emit('click', { target: link });
+  assert.deepEqual(b.names(), ['view_item_list', 'select_item']);
+  assert.equal(b.hits[1][1].items[0].price, 2);
+});
+
+test('Postman uses private POST requests and every controller inherits no-store headers', () => {
+  const { readFileSync } = require('node:fs');
+  const collection = require('../../postman/prestashop.postman_collection.json');
+  const routes = new Set();
+  for (const { request } of collection.item) {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.header[0].value, 'XMLHttpRequest');
+    const route = request.url.match(/\/([a-z]+)\?ajax=1$/)[1];
+    routes.add(route);
+    const body = Object.fromEntries(request.body.urlencoded.map(f => [f.key, f.value]));
+    if (!body.bootstrap) assert.equal(request.header[1].key, 'X-Hardal-Token');
+    else assert.equal(body.scope_id, '{{scope}}');
+    const source = readFileSync(__dirname + '/../../hardalanalytics/controllers/front/' + route + '.php', 'utf8');
+    assert.match(source, /extends HardalAjaxController/);
+  }
+  assert.deepEqual([...routes].sort(), ['authevent', 'identity', 'snapshot']);
+  const controller = readFileSync(__dirname + '/../../hardalanalytics/classes/HardalAjaxController.php', 'utf8');
+  assert.match(controller, /header\('Cache-Control: private, no-store/);
 });

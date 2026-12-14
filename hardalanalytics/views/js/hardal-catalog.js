@@ -1,7 +1,4 @@
-(function (factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else window.HardalCatalog = factory();
-}(function () {
+window.HardalCatalog = (function () {
   var LIST_LIMIT = 48;
 
   function selection(location, config) {
@@ -20,7 +17,7 @@
     };
   }
 
-  function promotions(win, send) {
+  function promotions(win, send, impressions) {
     var selector = '[data-promotion-id]';
     function fields(node) {
       var data = node.dataset;
@@ -30,7 +27,7 @@
       if (data.creativeSlot) payload.creative_slot = data.creativeSlot;
       return payload;
     }
-    if (win.IntersectionObserver && win.document.querySelectorAll) {
+    if (impressions && win.IntersectionObserver && win.document.querySelectorAll) {
       var seen = new WeakSet();
       var observer = new win.IntersectionObserver(function (entries) {
         entries.forEach(function (entry) {
@@ -48,11 +45,10 @@
     };
   }
 
-  function bind(win, config, http, send, start, ready, cart) {
+  function bind(win, config, snapshot, send, ready, impressions) {
     var doc = win.document;
     var list = config.list;
-    var initial = (config.events || []).find(function (e) { return e.name === 'view_item_list'; });
-    var payload = initial && initial.payload;
+    var payload;
     var signature;
     var revision = 0;
     var selected = '';
@@ -68,24 +64,24 @@
       if (selected === key) return;
       selected = key;
       var version = ++viewRevision;
-      parsed.resolved = function (attr) { parsed.attribute = attr; };
-      start({
-        name: 'view_item', line: parsed,
-        current: function () { return version === viewRevision; },
-        failed: function () { if (version === viewRevision) selected = ''; },
-        update: function () {
-          if (version !== viewRevision) return false;
-          var variant = String(parsed.attribute || parsed.idProductAttribute || parsed.attributes || 0);
-          if (variant === resolved) return false;
-          resolved = variant;
-          return true;
-        },
+      product(parsed.idProduct, parsed.idProductAttribute, parsed.attributes).then(function (body) {
+        if (version !== viewRevision) return;
+        if (!body.ok) { selected = ''; return; }
+        if (resolved === body.attribute) return;
+        resolved = body.attribute;
+        if (impressions || version > 1) send('view_item', body.payload);
       });
+    }
+
+    function product(id, attr, groups) {
+      var data = { id_product: id, id_product_attribute: attr || 0, quantity: 1 };
+      if (groups) data.attributes = groups;
+      return snapshot(data);
     }
 
     function current() { view(selection(win.location || {}, config)); }
 
-    function refresh() {
+    function refresh(silent) {
       if (!list || !doc || !doc.querySelectorAll) return;
       var ids = [];
       var nodes = doc.querySelectorAll('#js-product-list [data-id-product], #products .product-miniature[data-id-product]');
@@ -102,38 +98,23 @@
       var version = ++revision;
       list.map = {};
       payload = null;
-      ids.forEach(function (id, index) { list.map[id.replace('-', ':')] = index; });
       if (!next) return;
-      var query = 'scope=list&ajax=1&item_list_id=' + encodeURIComponent(list.item_list_id)
-        + '&item_list_name=' + encodeURIComponent(list.item_list_name)
-        + '&products=' + encodeURIComponent(next);
-      start({
-        name: 'view_item_list', listQuery: query,
-        current: function () { return version === revision; },
-        failed: function () { if (version === revision) signature = ''; },
-        update: function (body) {
-          if (version !== revision) return false;
-          var keys = body.productKeys || ids;
-          list.map = {};
-          payload = body.payload;
-          payload.items.forEach(function (item, index) {
-            if (keys[index]) list.map[keys[index].replace('-', ':')] = index;
-          });
-          return true;
-        },
+      snapshot({ scope: 'list', item_list_id: list.item_list_id, item_list_name: list.item_list_name,
+        products: next }).then(function (body) {
+        if (version !== revision) return;
+        if (!body.ok) { signature = ''; return; }
+        payload = body.payload;
+        body.productKeys.forEach(function (key, index) { list.map[key] = index; });
+        if (silent !== true && (impressions || version > 1)) send('view_item_list', payload);
       });
     }
 
     function select(found) {
       if (!found || !list || !list.map) return;
       var index = list.map[found.id + ':' + found.attr];
-      if (index == null) index = list.map[found.id + ':0'];
       if (index == null) return;
       var item = selectItemPayload(payload, index);
       if (item) send('select_item', item);
-      else if (!payload) start({ name: 'select_item', line: {
-        idProduct: found.id, idProductAttribute: found.attr, quantity: 1,
-      }, list: { item_list_id: list.item_list_id, item_list_name: list.item_list_name, index: index } });
     }
 
     function wishlist(event) {
@@ -144,14 +125,16 @@
       if (wishes.has(key)) return;
       wishes.add(key);
       win.setTimeout(function () { wishes.delete(key); }, WISH_WINDOW_MS);
-      start({ name: 'add_to_wishlist', line: { idProduct: found.id, idProductAttribute: found.attr, quantity: 1 } });
+      product(found.id, found.attr).then(function (body) {
+        if (body.ok) send('add_to_wishlist', body.payload);
+      });
     }
 
     if (config.page === 'product') {
       current();
       win.addEventListener('hashchange', current);
     }
-    if (config.page === 'search') {
+    if (impressions && config.page === 'search') {
       var term = new URLSearchParams((win.location || {}).search || '').get('s');
       if (term && term.trim() && !/@|(?:token|key)=/i.test(term)) send('search', { search_term: term.trim() });
     }
@@ -170,24 +153,37 @@
         else current();
       });
       ps.on('clickQuickView', function (source) {
-        var trigger = source;
+        if (source && typeof source.target === 'object') source = source.target;
         if (source && source.jquery) source = source[0];
         if (source && source.closest) source = source.closest('[data-id-product]') || source;
         var found = productIds(source);
-        if (!found || lastQuick === trigger) return;
+        if (!found) return;
+        var trigger = found.id + ':' + found.attr;
+        if (lastQuick === trigger) return;
         lastQuick = trigger;
         Promise.resolve().then(function () { lastQuick = null; });
         select(found);
       });
-      if (!config.nativeWishlist) {
-        ps.on('addToWishlist', wishlist);
-        ps.on('addedToWishlist', wishlist);
-      }
+      ps.on('addToWishlist', wishlist);
+      ps.on('addedToWishlist', wishlist);
     });
-    var selectPromotion = promotions(win, send);
-    return function (target) {
-      selectPromotion(target);
-      select(productFromClick(target, doc));
+    var selectPromotion = promotions(win, send, impressions);
+    return {
+      click: function (target) {
+        selectPromotion(target);
+        select(productFromClick(target, doc));
+      },
+      restore: function () {
+        if (!list) return;
+        // Invalidate prices without counting another impression or reviving an empty list.
+        var pairs = signature;
+        signature = null;
+        if (pairs && !doc.querySelector('#js-product-list, #products')) {
+          list.products = pairs.split(',');
+          signature = undefined;
+        }
+        refresh(true);
+      },
     };
   }
 
@@ -237,5 +233,5 @@
     return null;
   }
 
-  return { bind, selectItemPayload };
-}));
+  return bind;
+})();

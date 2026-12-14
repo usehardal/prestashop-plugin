@@ -18,35 +18,6 @@ trait HardalBasket
         return $cart;
     }
 
-    public function cartQuantities()
-    {
-        $cart = $this->currentCart();
-        $products = [];
-        foreach ($cart ? $cart->getProducts() : [] as $line) {
-            $product = [
-                'id_product' => (int) $line['id_product'],
-                'id_product_attribute' => (int) ($line['id_product_attribute'] ?? 0),
-                'id_customization' => (int) ($line['id_customization'] ?? 0),
-                'quantity' => (int) $line['cart_quantity'],
-            ];
-            $unit = $this->cartUnitPriceExclTax($line);
-            if ($unit !== null && (!isset($line['show_price']) || $line['show_price'])) {
-                $visible = $this->visibleProduct($product['id_product'], $product['id_product_attribute'], $reference);
-                if ($visible) {
-                    $product += [
-                        'price_tax_excl' => $unit, 'name' => $this->localizedName($visible->name),
-                        'reference' => $reference, 'category_name' => $this->categoryName($visible),
-                        'manufacturer_name' => $line['manufacturer_name'] ?? '',
-                        'attributes_small' => $line['attributes_small'] ?? '',
-                    ];
-                }
-            }
-            $products[] = $product;
-        }
-
-        return $products;
-    }
-
     private function customizedLine($id, $attribute, $customization)
     {
         $cart = $this->currentCart();
@@ -61,7 +32,7 @@ trait HardalBasket
         return null;
     }
 
-    public function buildCartSnapshot()
+    public function buildCartSnapshot(&$keys = null, &$precision = null)
     {
         $cart = $this->currentCart();
         if (!$cart || !$this->pricesVisible()) {
@@ -74,18 +45,32 @@ trait HardalBasket
         if (empty($currency->iso_code)) {
             return null;
         }
+        $precision = (int) ($currency->precision ?? 2);
+        $rows = $this->rowsFromCart();
+        if (!$rows) {
+            return null;
+        }
         $products = $cart->getOrderTotal(false, Cart::ONLY_PRODUCTS);
-        $discount = $products + $cart->getOrderTotal(false, Cart::ONLY_WRAPPING)
-            - $cart->getOrderTotal(false, Cart::BOTH_WITHOUT_SHIPPING);
+        // BOTH_WITHOUT_SHIPPING skips calculateFees, including wrapping.
+        $discount = $products - $cart->getOrderTotal(false, Cart::BOTH_WITHOUT_SHIPPING);
 
-        $rules = (array) $cart->getCartRules();
+        $rules = (array) $cart->getCartRules(CartRule::FILTER_ACTION_ALL, false);
 
-        return $this->builder($currency)->beginCheckout(
-            $currency->iso_code, $this->rowsFromCart(), $this->codesFromRules($rules), $discount, $products, $rules
+        $payload = $this->builder($currency)->beginCheckout(
+            $currency->iso_code, $rows, $this->codesFromRules($rules), $discount, $products, $rules
         );
+        $keys = [];
+        if ($payload) {
+            foreach ($payload['items'] as &$item) {
+                $keys[] = $item['cart_key'];
+                unset($item['cart_key']);
+            }
+        }
+
+        return $payload;
     }
 
-    public function purchaseSnapshot($order, $cartId, $key, $received = null)
+    public function purchaseSnapshot($order, $cartId, $key)
     {
         if (!$this->shouldOutput() || !$this->isLoaded($order) || !$cartId
             || (int) $order->id_shop !== (int) $this->context->shop->id
@@ -98,14 +83,7 @@ trait HardalBasket
             return null;
         }
         $reference = trim((string) $order->reference);
-        $record = substr(hash('sha256', $this->trackingScope()), 0, 16) . ':' . $reference;
-        if (!$reference || $this->purchaseAlreadyRecorded($record)) {
-            return null;
-        }
-        if ($received !== null) {
-            if ($received === $reference) {
-                $this->recordPurchase($record);
-            }
+        if ($reference === '') {
             return null;
         }
         $currency = new Currency((int) $order->id_currency);
@@ -180,10 +158,14 @@ trait HardalBasket
             }
             $idProduct = isset($product['id_product']) ? (int) $product['id_product'] : 0;
             $idAttribute = isset($product['id_product_attribute']) ? (int) $product['id_product_attribute'] : 0;
+            if (!$this->visibleProduct($idProduct, $idAttribute, $sku) || $this->cartUnitPriceExclTax($product) === null) {
+                return [];
+            }
             $row = [
+                'cart_key' => implode(':', [$idProduct, $idAttribute, (int) ($product['id_customization'] ?? 0)]),
                 'id_product' => $idProduct,
                 'id_product_attribute' => $idAttribute,
-                'reference' => isset($product['reference']) ? $product['reference'] : '',
+                'reference' => $sku !== '' ? $sku : ($product['reference'] ?? ''),
                 'name' => isset($product['name']) ? $product['name'] : '',
                 'total_price_tax_excl' => $product['total'] ?? null,
                 'price_tax_excl' => $this->cartUnitPriceExclTax($product),
@@ -204,6 +186,11 @@ trait HardalBasket
                 $details = $this->enrichCatalog($idProduct, $row['reference'], $row['category_name'], $row['manufacturer_name']);
                 $row['category_name'] = $details['category'];
                 $row['manufacturer_name'] = $details['brand'];
+            }
+            // ONLY_PRODUCTS already excludes explicitly split gifts.
+            if (!empty($product['is_gift'])) {
+                $row['price_tax_excl'] = $row['total_price_tax_excl'] = 0;
+                $row['is_gift'] = true;
             }
             $rows[] = $row;
         }
@@ -335,52 +322,5 @@ trait HardalBasket
         }
 
         return implode(',', $codes);
-    }
-
-    private function purchaseAlreadyRecorded($transactionId)
-    {
-        return $this->purchases->alreadyRecorded(
-            $transactionId,
-            $this->purchaseCookieList(),
-            $this->purchaseSessionList()
-        );
-    }
-
-    private function recordPurchase($transactionId)
-    {
-        $updated = $this->purchases->add($transactionId, $this->purchaseCookieList());
-        $cookie = isset($this->context->cookie) ? $this->context->cookie : null;
-        if (is_object($cookie)) {
-            $cookie->{self::PURCHASE_COOKIE} = $updated;
-            if (method_exists($cookie, 'write')) {
-                $cookie->write();
-            }
-        }
-
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            $_SESSION[self::PURCHASE_SESSION] = $this->purchases->add(
-                $transactionId,
-                $this->purchaseSessionList()
-            );
-        }
-    }
-
-    private function purchaseCookieList()
-    {
-        $cookie = isset($this->context->cookie) ? $this->context->cookie : null;
-        if (!is_object($cookie) || !isset($cookie->{self::PURCHASE_COOKIE})) {
-            return '';
-        }
-
-        return (string) $cookie->{self::PURCHASE_COOKIE};
-    }
-
-    private function purchaseSessionList()
-    {
-        if (session_status() !== PHP_SESSION_ACTIVE || !isset($_SESSION[self::PURCHASE_SESSION])) {
-            return '';
-        }
-
-        return (string) $_SESSION[self::PURCHASE_SESSION];
     }
 }

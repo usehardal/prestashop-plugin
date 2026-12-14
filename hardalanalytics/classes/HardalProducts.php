@@ -33,7 +33,7 @@ trait HardalProducts
         return $this->builder()->viewItemList($listId, $listName, $rows);
     }
 
-    public function buildAddToCartPayload($idProduct, $idProductAttribute, $quantity, $priceQuantity = 0, $customization = 0, &$missingLine = null)
+    public function buildAddToCartPayload($idProduct, $idProductAttribute, $quantity, $priceQuantity = 0, $customization = 0)
     {
         if (!$this->shouldOutput()) {
             return null;
@@ -46,8 +46,7 @@ trait HardalProducts
 
         if ($customization) {
             $line = $this->customizedLine($idProduct, $idProductAttribute, $customization);
-            if (!$line || $this->cartUnitPriceExclTax($line) === null) {
-                $missingLine = true;
+            if (!$line || (isset($line['show_price']) && !$line['show_price']) || $this->cartUnitPriceExclTax($line) === null) {
                 return null;
             }
             $row['price_tax_excl'] = $this->cartUnitPriceExclTax($line);
@@ -124,7 +123,7 @@ trait HardalProducts
             null,
             false,
             false,
-            1,
+            $quantity,
             false,
             null,
             $cartId
