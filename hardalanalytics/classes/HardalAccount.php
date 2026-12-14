@@ -20,6 +20,9 @@ trait HardalAccount
 
     public function hookActionCustomerAccountAdd($params)
     {
+        if (!isset($params['newCustomer']) || !empty($params['newCustomer']->is_guest)) {
+            return;
+        }
         $cookie = $this->context->cookie;
         $cookie->hardal_account_event = 'sign_up';
         $cookie->hardal_account_time = time();

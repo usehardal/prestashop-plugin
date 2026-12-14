@@ -55,6 +55,7 @@ Purchases include `transaction_id` (order reference), `value`, `currency`, `tax`
 
 - `refund` — Not sent by the module in v1. Send refunds through the Hardal API. Credit slips are created in the back office where no tracker runs.
 - Login and registration redirects rely on the first page completing the private bootstrap within ten minutes. Themes that stay on the same page must emit the success signal. Wishlist tracking still requires a same-page signal.
+- If two tabs load simultaneously right after login or registration, the `login` or `sign_up` event can be sent twice.
 - If login or registration completes without a page load, Hardal identifies the customer on the next page load, subject to consent and identification settings.
 - Items retain PrestaShop’s discounted unit prices. Cart rules and rounding differences can make the item sum differ from `value`. Rapid changes, split gift lines and overlapping delivery or payment updates can be missed or use stale totals.
 - An email entered as a search term can reach the automatic `page_view` URL even when the module skips `search`. Password pages and recognized credential URLs are excluded. Order confirmation removes the order key and cart ID before tracking, so reloading can redirect.

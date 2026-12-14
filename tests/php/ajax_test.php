@@ -2,11 +2,16 @@
 
 $module = configuredModule();
 $cookie = $module->context->cookie;
+$module->hookActionCustomerAccountAdd(['newCustomer' => (object) ['is_guest' => true]]);
+check(!isset($cookie->hardal_account_event) && !isset($cookie->hardal_account_time), 'guest checkout leaves no marker');
+$module->hookActionCustomerAccountAdd([]);
+check(!isset($cookie->hardal_account_event) && !isset($cookie->hardal_account_time), 'missing customer leaves no marker');
+$registration = ['newCustomer' => (object) ['is_guest' => false]];
 $module->hookActionAuthentication([]);
 check_eq($cookie->hardal_account_event, 'login', 'authentication marks login');
 check(abs(time() - $cookie->hardal_account_time) < 5, 'login timestamp');
 $cookie->hardal_account_time = time() - 601;
-$module->hookActionCustomerAccountAdd([]);
+$module->hookActionCustomerAccountAdd($registration);
 check_eq($cookie->hardal_account_event, 'sign_up', 'registration replaces login');
 check(abs(time() - $cookie->hardal_account_time) < 5, 'registration refreshes timestamp');
 $module->hookActionAuthentication([]);
@@ -25,7 +30,7 @@ check(!isset($cookie->hardal_account_event) && !isset($cookie->hardal_account_ti
 check(!isset(hardalRequest($module, 'Snapshot', $params)['accountEvent']), 'marker returned only once');
 $module->hookActionAuthentication([]);
 check_eq(hardalRequest($module, 'Snapshot', $params)['accountEvent'], 'login', 'private login event');
-$module->hookActionCustomerAccountAdd([]);
+$module->hookActionCustomerAccountAdd($registration);
 $cookie->hardal_account_time = time() - 601;
 check(!isset(hardalRequest($module, 'Snapshot', $params)['accountEvent'])
     && !isset($cookie->hardal_account_event), 'expired event discarded');
