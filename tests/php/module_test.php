@@ -9,7 +9,7 @@ check_eq($existing->hooks, ['displayBeforeBodyClosingTag'], 'upgrade registers t
 
 $module = resetHardalState();
 check($module->install() === true, 'install succeeds');
-check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'displayOrderConfirmation', 'actionAuthentication', 'actionCustomerAccountAdd'], 'install registers the storefront and account hooks');
+check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'displayOrderConfirmation', 'actionAuthentication', 'actionCustomerAccountAdd', 'actionWishlistAddProduct', 'actionObjectOrderSlipAddAfter'], 'install registers the storefront and account hooks');
 check(Configuration::get(Hardalanalytics::KEY_AUTO) == 1, 'auto-track defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_SPA) == 1, 'spa defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_IDENTIFY) == 1, 'identify defaults to on');
@@ -25,8 +25,8 @@ check(Configuration::get(Hardalanalytics::KEY_AUTO) == 1, 'a rejected save keeps
 
 Tools::$values = [
     Hardalanalytics::KEY_DOMAIN => 'https://Analytics.Example.com/',
-    Hardalanalytics::KEY_TENANT => 'tenant_1',
-    Hardalanalytics::KEY_SOURCE => 'source_1',
+    Hardalanalytics::KEY_TENANT => '11111111-1111-4111-8111-111111111111',
+    Hardalanalytics::KEY_SOURCE => '22222222-2222-4222-8222-222222222222',
     Hardalanalytics::KEY_AUTO => '0',
     Hardalanalytics::KEY_SPA => '1',
     Hardalanalytics::KEY_IDENTIFY => '1',
@@ -64,6 +64,7 @@ $module->context->customer = $customer;
 $module->context->cart->id_address_delivery = 4;
 Address::$fixtures[4] = [
     'id' => 4,
+    'id_customer' => 7,
     'phone' => '',
     'phone_mobile' => '+33102030405',
     'city' => 'Paris',
@@ -84,7 +85,7 @@ check($identity['traits']['phone'] === '+33102030405', 'phone falls back to the 
 check($identity['traits']['city'] === 'Paris', 'identify includes city');
 check($identity['traits']['state'] === 'Île-de-France', 'identify includes state');
 check($identity['traits']['zip'] === '75002', 'identify includes zip');
-check($identity['traits']['country'] === 'France', 'identify includes country');
+check($identity['traits']['country'] === 'FR', 'identify includes country ISO code');
 check(!array_key_exists('phone', []) || $identity['traits']['phone'] !== '', 'phone is not an empty string');
 
 $customer->logged = false;
@@ -100,7 +101,9 @@ Tools::$values['id_product'] = 3;
 $module->context->controller->php_self = 'product';
 $productHtml = $module->hookDisplayHeader([]);
 $productConfig = configFromHtml($productHtml);
-check($productConfig['events'][0]['name'] === 'view_item', 'a product page queues view_item');
+check($productConfig['page'] === 'product' && $productConfig['productId'] === 3, 'product requests a snapshot');
+check(strpos($productHtml, 'SKU-3') === false, 'personalized prices stay out of HTML');
+$productConfig['events'][] = ['payload' => $module->buildAddToCartPayload(3, 0, 1)];
 check_eq($productConfig['events'][0]['payload']['value'], 10.0, 'view_item value is the tax-excluded price');
 check_eq($productConfig['events'][0]['payload']['items'][0]['item_id'], 'SKU-3', 'view_item item_id is the reference');
 check_eq($productConfig['events'][0]['payload']['items'][0]['item_sku'], 'SKU-3', 'view_item includes item_sku');
@@ -121,7 +124,8 @@ foreach ([0 => 'SKU-M', 8 => 'SKU-L'] as $requested => $sku) {
         Tools::$values['id_product_attribute'] = $requested;
     }
     $module->context->controller->php_self = 'product';
-    $item = configFromHtml($module->hookDisplayHeader([]))['events'][0]['payload']['items'][0];
+    $config = configFromHtml($module->hookDisplayHeader([]));
+    $item = $module->buildAddToCartPayload($config['productId'], $module->resolveAttribute(3, $config['attribute'], ''), 1)['items'][0];
     check_eq($item['item_id'], $sku, 'view_item uses the requested or default combination');
     $added = $module->buildAddToCartPayload(3, $requested ?: 7, 1);
     check_eq($item['item_sku'], $added['items'][0]['item_sku'], 'view and cart SKUs agree');
@@ -144,12 +148,12 @@ $module->context->cart->products = [[
     'manufacturer_name' => 'Hardal',
 ]];
 $cartConfig = configFromHtml($module->hookDisplayHeader([]));
-check($cartConfig['events'][0]['name'] === 'view_cart', 'the cart page queues view_cart');
+check($cartConfig['page'] === 'cart' && !$cartConfig['events'], 'cart HTML requests a private view_cart');
+$cartConfig['events'][] = ['payload' => $module->buildCartSnapshot()];
 check_eq($cartConfig['events'][0]['payload']['value'], 20.0, 'view_cart excludes tax');
 
 $module = configuredModule();
 $module->context->controller->php_self = 'order';
-$module->context->cart->products = $module->context->cart->products;
 $module->context->cart->products = [[
     'id_product' => 3,
     'reference' => 'SKU-3',
@@ -162,7 +166,8 @@ $module->context->cart->products = [[
 ]];
 $module->context->cart->rules = [['code' => 'WELCOME10']];
 $checkout = configFromHtml($module->hookDisplayHeader([]));
-check($checkout['events'][0]['name'] === 'begin_checkout', 'checkout queues begin_checkout');
+check($checkout['page'] === 'order' && !$checkout['events'], 'checkout requests private begin_checkout');
+$checkout['events'][] = ['payload' => $module->buildCartSnapshot()];
 check_eq($checkout['events'][0]['payload']['coupon'], 'WELCOME10', 'begin_checkout includes the cart rule code');
 check_eq($checkout['events'][0]['payload']['value'], 10.0, 'begin_checkout value excludes shipping and tax');
 
@@ -172,7 +177,7 @@ $module->context->controller->php_self = 'search';
 $module->context->smarty = new HardalTestSmarty();
 Tools::$values['s'] = 'hat';
 $header = $module->hookDisplayHeader([]);
-check(trackerTagCount($header) === 1 && str_contains($header, 'hardal-events.js'), 'listing scripts stay in the header');
+check(trackerTagCount($header) === 1 && strpos($header, 'hardal-events.js') !== false, 'listing scripts stay in the header');
 check(configFromHtml($header) === null, 'listing config waits for product search');
 $module->context->smarty->vars['listing'] = [
     'label' => 'Search',
@@ -184,26 +189,11 @@ $footer = $module->hookDisplayBeforeBodyClosingTag([]);
 check(trackerTagCount($footer) === 0, 'footer does not repeat the tracker');
 check($module->hookDisplayBeforeBodyClosingTag([]) === '', 'listing config is printed once');
 $search = configFromHtml($footer);
-$names = [];
-foreach ($search['events'] as $event) {
-    $names[] = $event['name'];
-}
-check(in_array('view_item_list', $names, true), 'search results queue view_item_list');
-check(in_array('search', $names, true), 'search results queue search');
-$searchEvent = null;
-$listEvent = null;
-foreach ($search['events'] as $event) {
-    if ($event['name'] === 'search') {
-        $searchEvent = $event['payload'];
-    }
-    if ($event['name'] === 'view_item_list') {
-        $listEvent = $event['payload'];
-    }
-}
-check_eq($searchEvent['search_term'], 'hat', 'search_term comes from the query');
-check_eq($listEvent['item_list_id'], 'search', 'search list id');
+check($search['page'] === 'search' && !$search['events'], 'search term comes from browser URL only');
+check_eq($search['list']['item_list_id'], 'search', 'search list id');
+check_eq($search['list']['products'], ['3-0'], 'search supplies product ids only');
+$listEvent = $module->buildListedProducts('search', 'Search Results', implode(',', $search['list']['products']));
 check_eq($listEvent['items'][0]['index'], 0, 'listing items are indexed');
-check_eq($search['list']['map']['3:0'], 0, 'the click map points at the list item');
 
 $module = configuredModule();
 fillHatProduct();
@@ -216,7 +206,7 @@ $module->context->employee = (object) ['id' => 4];
 check($module->hookDisplayBeforeBodyClosingTag([]) === '', 'the late hook checks the output guard');
 $module->context->employee = null;
 $category = configFromHtml($module->hookDisplayBeforeBodyClosingTag([]));
-check_eq(array_column($category['events'], 'name'), ['view_item_list'], 'category queues one list after search');
+check_eq($category['list']['products'], ['3-0'], 'category requests one list after search');
 check_eq($category['list']['item_list_id'], 'category-8', 'category map uses the category id');
 
 // ArrayObject implements ArrayAccess, IteratorAggregate and Countable.
@@ -239,12 +229,11 @@ $module->context->smarty->vars['listing'] = new ArrayObject([
     ]),
 ]);
 $lazyConfig = configFromHtml($module->hookDisplayBeforeBodyClosingTag([]));
-$lazyEvents = array_column($lazyConfig['events'], 'payload', 'name');
-$lazyItems = $lazyEvents['view_item_list']['items'];
+check_eq($lazyConfig['list']['products'], ['4-7', '3-0'], 'lazy products supply ordered combination ids');
+$lazyItems = $module->buildListedProducts('search', 'Search Results', implode(',', $lazyConfig['list']['products']))['items'];
 check_eq(array_column($lazyItems, 'item_id'), ['SKU-4', 'SKU-3'], 'lazy products populate view_item_list');
 check_eq(array_column($lazyItems, 'index'), [0, 1], 'lazy products keep their displayed positions');
-check_eq($lazyConfig['list']['map'], ['4:7' => 0, '3:0' => 1], 'lazy products populate the select_item map');
-check_eq($lazyEvents['search']['search_term'], 'caps', 'lazy listing supplies the search query');
+check(strpos(json_encode($lazyConfig), 'caps') === false, 'lazy query stays out of config');
 $module->buildListedProducts('search', 'Search Results', '0-0,4-7,3-0', $productKeys);
 check_eq($productKeys, ['4:7', '3:0'], 'snapshot keys omit skipped products and preserve combinations');
 
@@ -268,20 +257,45 @@ $order->products = [[
     'category_name' => 'Accessories',
     'manufacturer_name' => 'Hardal',
 ]];
-$first = $module->hookDisplayOrderConfirmation(['order' => $order]);
-check(str_contains($first, '"currency":"USD"'), 'purchase uses the USD order despite the EUR storefront');
-check(strpos($first, 'XKBKNABJK') !== false, 'purchase is armed with the order reference');
-check(strpos($first, '"tax":6.2') !== false || strpos($first, '"tax":6.20') !== false, 'purchase tax is separate from value');
-check(strpos($first, '"shipping":5.99') !== false, 'purchase shipping is separate from value');
-check(strpos($first, 'SUMMER20') !== false, 'purchase includes the coupon');
-check(substr_count($first, 'trackPurchase(') === 1, 'the confirmation hook prints one purchase call');
-check($module->hookDisplayOrderConfirmation(['order' => $order]) === '', 'a second confirmation render does not arm purchase again');
-check(strpos((string) $module->context->cookie->hardalanalytics_purchases, 'XKBKNABJK') !== false, 'the order reference is stored for reloads');
+check($module->hookDisplayOrderConfirmation(['order' => $order]) === '', 'confirmation HTML contains no purchase');
+check($module->purchaseSnapshot($order, 13, 'wrong') === null, 'wrong confirmation key is denied');
+check($module->purchaseSnapshot($order, 12, 'fixture') === null, 'wrong cart is denied');
+$order->id_shop = 2;
+check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'foreign shop order is denied');
+$order->id_shop = 1;
+$first = $module->purchaseSnapshot($order, 13, 'fixture');
+check_eq($first['currency'], 'USD', 'purchase uses the USD order despite the EUR storefront');
+check_eq($first['transaction_id'], 'XKBKNABJK', 'purchase uses the order reference');
+check_eq($first['tax'], 6.2, 'purchase tax is separate');
+check_eq($first['shipping'], 5.99, 'purchase shipping is separate');
+check_eq($first['coupon'], 'SUMMER20', 'purchase includes the coupon');
+$parcel = clone $order;
+$parcel->id = 2;
+$foreignParcel = clone $parcel;
+$foreignParcel->id = 3;
+$foreignParcel->id_customer = 10;
+Order::$siblings = [$order, $parcel, $foreignParcel];
+$split = $module->purchaseSnapshot($order, 13, 'fixture');
+check_eq($split['value'], 40, 'split purchase includes only matching parcels');
+check_eq($split['shipping'], 11.98, 'split purchase sums delivery');
+check_eq($split['coupon'], 'SUMMER20', 'split purchase deduplicates coupons');
+Order::$siblings = [];
+$order->total_discounts_tax_excl = 1.01;
+$discounted = $module->purchaseSnapshot($order, 13, 'fixture');
+check_eq($discounted['value'], 18.99, 'cart discount preserves indivisible cents');
+check_eq(array_sum(array_map(function ($item) {
+    return $item['price'] * $item['quantity'];
+}, $discounted['items'])), 18.99, 'discounted item sum matches value');
+$module->purchaseSnapshot($order, 13, 'fixture', 'DIFFERENT');
+check($module->purchaseSnapshot($order, 13, 'fixture') !== null, 'wrong reference cannot acknowledge a purchase');
+$module->purchaseSnapshot($order, 13, 'fixture', $order->reference);
+check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'acknowledged purchase is suppressed');
+check(strpos($module->context->cookie->hardalanalytics_purchases, 'XKBKNABJK') !== false, 'reference recorded after acknowledgement');
 
 $module = configuredModule();
 $order->reference = 'OTHER';
 $order->id_currency = 99;
-check(str_contains($module->renderOrderConfirmation($order), '"currency":"EUR"'), 'unknown currency falls back to storefront');
+check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'unknown currency cannot mislabel an order');
 
 $module->hookActionCustomerAccountAdd([]);
 $module->hookActionAuthentication([]);
@@ -315,3 +329,70 @@ foreach (Hardalanalytics::configurationKeys() as $key) {
     check(!array_key_exists($key, Configuration::$store), 'uninstall removes ' . $key);
 }
 check(Module::$uninstalls > 0, 'uninstall calls the parent uninstall');
+
+require_once dirname(__DIR__, 2) . '/hardalanalytics/upgrade/upgrade-1.0.2.php';
+$module = configuredModule();
+$upgrade = new Hardalanalytics();
+check(upgrade_module_1_0_2($upgrade) && $module->hooks === $upgrade->hooks, 'upgrade and install register identical hooks');
+check($module->version === '1.0.2', 'upgrade matches module version');
+Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 0);
+$config = configFromHtml($module->hookDisplayHeader([]));
+check(!$config['identify'] && !$config['identityUrl'], 'disabled identity survives ready normalization');
+$module = configuredModule();
+$module->context->customer->id = 7;
+$module->context->customer->logged = true;
+$module->context->cart->id_address_delivery = 4;
+Address::$fixtures[4] = ['id_customer' => 9, 'city' => 'Private'];
+check(!isset($module->buildIdentity()['traits']['city']), 'foreign address is excluded');
+fillHatProduct();
+Combination::$fixtures[7] = ['id_product' => 5, 'reference' => 'FOREIGN'];
+check($module->buildAddToCartPayload(3, 7, 1) === null, 'foreign combination is excluded');
+Product::$fixtures[3]['active'] = false;
+check($module->buildAddToCartPayload(3, 0, 1) === null, 'disabled product is excluded');
+$module = configuredModule();
+fillHatProduct();
+$module->context->currency = (object) ['iso_code' => 'KWD', 'precision' => 3];
+Product::$prices['3:0:0'] = 1.234;
+check_eq($module->buildAddToCartPayload(3, 0, 2)['value'], 2.468, 'currency precision is respected');
+$module->context->controller->php_self = 'category';
+$module->context->smarty = new HardalTestSmarty();
+$module->context->smarty->vars['listing'] = ['label' => '</script><script>'];
+$module->hookDisplayHeader([]);
+check(strpos($module->hookDisplayBeforeBodyClosingTag([]), '</script><script>') === false, 'listing labels cannot break JSON scripts');
+$module = configuredModule();
+$cart = $module->context->cart;
+$cart->products = [['id_product' => 3, 'name' => 'Hat', 'cart_quantity' => 2, 'price_with_reduction_without_tax' => 10]];
+$cart->id_customer = 9;
+check($module->buildCartSnapshot() === null, 'foreign customer cart is denied');
+$cart->id_customer = 0;
+$cart->id_currency = 2;
+$cart->discount = 2;
+$cart->wrapping = 5;
+$snapshot = $module->buildCartSnapshot();
+check_eq($snapshot['currency'], 'USD', 'cart currency takes precedence');
+check_eq($snapshot['value'], 18.0, 'cart rules reduce products without subtracting wrapping');
+$module = configuredModule();
+$order->id_currency = 2;
+$order->rules = [['code' => 'SHIP', 'free_shipping' => 1]];
+$order->total_discounts_tax_excl = 5.99;
+$shipping = $module->purchaseSnapshot($order, 13, 'fixture');
+check_eq($shipping['shipping'], 0, 'free shipping removes delivery cost');
+check_eq($shipping['value'], 20, 'free shipping does not reduce products');
+check_eq(Configuration::$readShop, 1, 'storefront reads current shop');
+$module->context->shop->id = 2;
+$module->hookDisplayHeader([]);
+check_eq(Configuration::$readShop, 2, 'configuration follows shop context');
+
+$module = configuredModule();
+$module->hookActionCustomerAccountAdd(['newCustomer' => (object) ['is_guest' => 1]]);
+check($module->consumeAuthEvent() === null, 'guest checkout is not sign_up');
+$module->hookActionAuthentication([]);
+$module->context->shop->id = 2;
+check($module->consumeAuthEvent() === null, 'auth flag stays in originating shop');
+Shop::$contexts = [];
+$module = configuredModule();
+$module->uninstall();
+check_eq(Shop::$contexts, [
+    [Shop::CONTEXT_ALL, null], [Shop::CONTEXT_SHOP, 1],
+    [Shop::CONTEXT_ALL, null], [Shop::CONTEXT_SHOP, 1],
+], 'install and uninstall cover all shops and restore context');

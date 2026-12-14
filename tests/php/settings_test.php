@@ -6,15 +6,15 @@ $validator = new HardalSettingsValidator();
 
 $valid = $validator->validate([
     'tracking_domain' => ' HTTPS://Analytics.Example.com/ ',
-    'tenant_id' => ' tenant_1 ',
-    'source_id' => 'source.1',
+    'tenant_id' => ' 11111111-1111-4111-8111-111111111111 ',
+    'source_id' => '22222222-2222-4222-8222-222222222222',
     'auto_track' => '1',
     'spa' => '0',
 ]);
 check($valid['valid'] === true, 'valid settings pass');
 check_eq($valid['errors'], [], 'valid settings have no errors');
 check_eq($valid['settings']['tracking_domain'], 'https://analytics.example.com', 'trailing slash and case are normalized');
-check_eq($valid['settings']['tenant_id'], 'tenant_1', 'tenant id is trimmed');
+check_eq($valid['settings']['tenant_id'], '11111111-1111-4111-8111-111111111111', 'tenant id is trimmed');
 check_eq($valid['settings']['auto_track'], true, 'auto-track on is saved');
 check_eq($valid['settings']['spa'], false, 'spa off is saved');
 
@@ -50,9 +50,9 @@ check($validator->normalizeId('   ')['error'] === 'required', 'blank tenant id i
 check($validator->normalizeId('bad id')['error'] === 'invalid', 'tenant id with a space is invalid');
 check($validator->normalizeId('<script>')['error'] === 'invalid', 'tenant id with markup is invalid');
 check($validator->normalizeId('a"b')['error'] === 'invalid', 'tenant id with a quote is invalid');
-check($validator->normalizeId(str_repeat('a', 128))['ok'] === true, '128 character id is valid');
+check($validator->normalizeId(str_repeat('a', 128))['ok'] === false, '128 character id is invalid');
 check($validator->normalizeId(str_repeat('a', 129))['error'] === 'invalid', '129 character id is invalid');
-check($validator->normalizeId('ten-ant.1_ok')['ok'] === true, 'id punctuation is limited to dot, underscore, and hyphen');
+check($validator->normalizeId('ten-ant.1_ok')['ok'] === false, 'tenant slugs are invalid');
 
 $missing = $validator->validate([
     'tracking_domain' => '',
@@ -64,15 +64,15 @@ check($missing['valid'] === false, 'incomplete settings are rejected');
 
 $ready = $validator->ready([
     'tracking_domain' => 'https://analytics.example.com/',
-    'tenant_id' => 'tenant_1',
-    'source_id' => 'source_1',
+    'tenant_id' => '11111111-1111-4111-8111-111111111111',
+    'source_id' => '22222222-2222-4222-8222-222222222222',
 ]);
 check($ready['ok'] === true && $ready['settings']['auto_track'] === true && $ready['settings']['spa'] === true, 'missing switches default to on at output time');
 
 $explicitOff = $validator->ready([
     'tracking_domain' => 'https://analytics.example.com',
-    'tenant_id' => 'tenant_1',
-    'source_id' => 'source_1',
+    'tenant_id' => '11111111-1111-4111-8111-111111111111',
+    'source_id' => '22222222-2222-4222-8222-222222222222',
     'auto_track' => '0',
     'spa' => 0,
 ]);
@@ -82,8 +82,8 @@ check($again['ok'] === true && $again['settings']['auto_track'] === false && $ag
 
 $blocked = $validator->ready([
     'tracking_domain' => 'https://analytics.example.com/path',
-    'tenant_id' => 'tenant_1',
-    'source_id' => 'source_1',
+    'tenant_id' => '11111111-1111-4111-8111-111111111111',
+    'source_id' => '22222222-2222-4222-8222-222222222222',
     'auto_track' => 1,
     'spa' => 1,
 ]);
@@ -92,6 +92,7 @@ check($blocked['ok'] === false, 'a saved path URL is not ready for output');
 $blockedId = $validator->ready([
     'tracking_domain' => 'https://analytics.example.com',
     'tenant_id' => 'tenant 1',
-    'source_id' => 'source_1',
+    'source_id' => '22222222-2222-4222-8222-222222222222',
 ]);
 check($blockedId['ok'] === false, 'a saved invalid tenant id is not ready for output');
+check(!$validator->normalizeDomain('https://shop..example')['ok'], 'invalid DNS labels are rejected');

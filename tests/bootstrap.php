@@ -1,6 +1,7 @@
 <?php
 
 define('_PS_VERSION_', '9.0.0');
+require __DIR__ . '/php/database_stub.php';
 
 if (session_status() !== PHP_SESSION_ACTIVE) {
     session_start();
@@ -26,8 +27,8 @@ function values_match($actual, $expected)
         if (!is_array($actual)) {
             return false;
         }
-        $expectedList = array_is_list($expected);
-        $actualList = array_is_list($actual);
+        $expectedList = array_values($expected) === $expected;
+        $actualList = array_values($actual) === $actual;
         if ($expectedList || $actualList) {
             if (!$expectedList || !$actualList || count($actual) !== count($expected)) {
                 return false;
@@ -133,6 +134,7 @@ class Module
 class Configuration
 {
     public static $store = [];
+    public static $readShop;
 
     public static function updateValue($key, $value, $html = false, $idShopGroup = null, $idShop = null)
     {
@@ -148,6 +150,7 @@ class Configuration
 
     public static function get($key, $idLang = null, $idShopGroup = null, $idShop = null, $default = false)
     {
+        self::$readShop = $idShop;
         return array_key_exists($key, self::$store) ? self::$store[$key] : $default;
     }
 }
@@ -167,6 +170,11 @@ class Tools
         return !empty(self::$submitted[$key]);
     }
 
+    public static function getToken($page = true)
+    {
+        return 'fixture';
+    }
+
     public static function getAdminTokenLite($tab)
     {
         return 'test-token';
@@ -182,6 +190,8 @@ class Context
     public $link;
     public $cookie;
     public $cart;
+    public $customer;
+    public $smarty;
     public $employee;
     public $shop;
 
@@ -248,6 +258,8 @@ class Validate
 
 class Product
 {
+    public $active = true;
+    public $categories = [];
     public static $fixtures = [];
     public static $prices = [];
     public $id;
@@ -269,6 +281,18 @@ class Product
 
     public static $attributes = [];
     public static $defaults = [];
+
+    public static function getIdProductAttributeByIdAttributes($id, $attributes)
+    {
+        foreach (self::$attributes as $key => $rows) {
+            list($product, $combination) = explode(':', $key);
+            if ((int) $product === $id && array_column($rows, 'id_attribute') === $attributes) {
+                return (int) $combination;
+            }
+        }
+
+        return 0;
+    }
 
     public static function getDefaultAttribute($idProduct)
     {
@@ -334,6 +358,7 @@ class Manufacturer
 
 class Combination
 {
+    public $id_product;
     public static $fixtures = [];
     public $id;
     public $reference = '';
@@ -352,6 +377,23 @@ class Combination
 
 class Cart
 {
+    public const ONLY_PRODUCTS = 1;
+    public const BOTH_WITHOUT_SHIPPING = 4;
+    public const ONLY_WRAPPING = 6;
+    public $id_currency;
+    public $id_customer;
+    public $discount = 0;
+    public $wrapping = 0;
+
+    public function getOrderTotal($tax, $scope)
+    {
+        if ($scope === self::ONLY_WRAPPING) {
+            return $this->wrapping;
+        }
+
+        return $scope === self::ONLY_PRODUCTS ? 20 : 20 - $this->discount;
+    }
+
     public $id = 1;
     public $products = [];
     public $rules = [];
@@ -384,6 +426,7 @@ class Customer
 
 class Address
 {
+    public $id_customer;
     public static $fixtures = [];
     public $id = 0;
     public $phone = '';
@@ -422,6 +465,7 @@ class State
 
 class Country
 {
+    public $iso_code = "FR";
     public static $fixtures = [];
     public $id = 0;
     public $name = '';
@@ -461,6 +505,26 @@ class Currency
 
 class Order
 {
+    public static $siblings = [];
+
+    public static function getByReference($reference)
+    {
+        return self::$siblings;
+    }
+
+    public function __construct($id = 0)
+    {
+        if ($id) {
+            $this->id_currency = 2;
+            $this->reference = 'REF';
+        }
+    }
+
+    public $id_shop = 1;
+    public $id_customer = 7;
+    public $id_cart = 13;
+    public $secure_key = 'fixture';
+    public $total_discounts_tax_excl = 0;
     public $id_currency = 0;
     public $id = 1;
     public $reference = '';
@@ -543,6 +607,8 @@ function resetHardalState()
     $context->controller = new StorefrontController();
     $context->cart = new Cart();
     $context->employee = null;
+    $context->customer = new Customer();
+    $context->smarty = null;
     $context->shop = (object) ['id' => 1];
 
     return new Hardalanalytics();
@@ -553,8 +619,8 @@ function configuredModule()
     $module = resetHardalState();
     $module->install();
     Configuration::updateValue(Hardalanalytics::KEY_DOMAIN, 'https://analytics.example.com');
-    Configuration::updateValue(Hardalanalytics::KEY_TENANT, 'tenant_1');
-    Configuration::updateValue(Hardalanalytics::KEY_SOURCE, 'source_1');
+    Configuration::updateValue(Hardalanalytics::KEY_TENANT, '11111111-1111-4111-8111-111111111111');
+    Configuration::updateValue(Hardalanalytics::KEY_SOURCE, '22222222-2222-4222-8222-222222222222');
     Configuration::updateValue(Hardalanalytics::KEY_AUTO, 1);
     Configuration::updateValue(Hardalanalytics::KEY_SPA, 1);
 

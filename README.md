@@ -21,15 +21,15 @@ The module targets PrestaShop 8 and 9 with the default Classic and Hummingbird t
    | Setting | Required | Default |
    | --- | --- | --- |
    | Tracking domain | HTTPS base URL only, no path. Example: `https://analytics.example.com` | empty |
-   | Tenant ID | yes | empty |
-   | Source ID | yes | empty |
+   | Tenant ID | UUID | empty |
+   | Source ID | UUID | empty |
    | Auto-track | page views, scroll, outbound clicks | on |
    | SPA tracking | History API and hash route changes | on |
    | Identify logged-in customers | `hrd.identify()` after consent is granted | on |
 
 A trailing slash on the tracking domain is removed. `http://`, paths (`/collect`, `/tracker.js`), query strings, and fragments are rejected, and the form says what is missing or invalid. Nothing is printed on the storefront until the tracking domain, tenant ID, and source ID are all valid. The back office never gets the tracker tag.
 
-Uninstall deletes every `HARDALANALYTICS_*` configuration value.
+Upgrade to 1.0.2 through Module Manager and purge full-page and asset caches. Existing installations must use UUIDs from Hardal Setup. Install and upgrade register the same hooks and create the shop-scoped credit slip queue. Uninstall drops that table and deletes every `HARDALANALYTICS_*` configuration value.
 
 ## What the storefront sends
 
@@ -41,21 +41,24 @@ The front office `<head>` gets one tracker tag:
 
 `data-auto-track` and `data-spa` are `"true"` or `"false"`. The module does not set `data-consent`. With auto-track on, the tracker itself sends `page_view` (and scroll / outbound clicks). Those show up in **Engagement → Events**.
 
-Commerce and account events call `hrd.track()` after `window.hrd.track` is a function, once each, in order.
+Commerce and account events wait for the tracker. The module applies pending analytics decisions before calling `hrd.track()`. The tracker measures anonymous events when consent is unknown or denied.
 
 | Event | When |
 | --- | --- |
-| `view_item` | Product page. `currency`, `value`, one item with `quantity: 1`. |
+| `view_item` | Product page and combination changes. `currency`, `value`, one item with `quantity: 1`. |
 | `view_item_list` | Category, search, manufacturer, supplier, new products, bestsellers, and prices-drop pages. Includes `item_list_id`, `item_list_name`, and `index` on each item. |
 | `select_item` | A product link is clicked in that list (including quick view). |
-| `search` | Search results page, with `search_term`. |
+| `view_promotion`, `select_promotion` | First intersection and click on a banner marked with `data-promotion-id`. Optional `data-promotion-name`, `data-creative-name` and `data-creative-slot` supply descriptive fields. |
+| `add_to_wishlist` | Native blockwishlist success hook, consumed on the next storefront boot. Other modules can emit `addedToWishlist` or `addToWishlist` on confirmed success with product and combination IDs. |
+| `search` | Search results page, with `search_term` from the browser’s `s` parameter. |
 | `add_to_cart` | PrestaShop emits `updateCart` with `reason.linkAction === "add-to-cart"`. Quantity is the quantity just added. |
 | `remove_from_cart` | `updateCart` with `delete-from-cart` (Hummingbird uses the same core event). |
 | `view_cart` | Cart page. |
-| `begin_checkout` | Checkout (`order`) page opens. Includes `coupon` when a cart rule has a code. |
+| `begin_checkout` | Checkout link activation or direct arrival on the order page. Includes `coupon` when a cart rule has a code. |
 | `add_shipping_info` | The carrier changes or the delivery step is submitted (`updatedDeliveryForm` and the delivery option). `shipping_tier` is the carrier label. |
 | `add_payment_info` | A payment option is selected (`payment-option` / `termsUpdated`). `payment_type` is the option label. |
 | `purchase` | Order confirmation, once per order. |
+| `refund` | A credit slip records the shop, customer, slip ID and a hash of the destination in the module table. On the next signed-in storefront visit, the module claims up to ten pending slips and sends the original transaction reference, order currency and tax-excluded merchandise refund. Guest refunds, shipping-only credits and customers who never return are outside this browser flow. |
 | `login` | Customer logs in. `{ method: "PrestaShop" }`. |
 | `sign_up` | Customer registers. `{ method: "PrestaShop" }`. Registration is not also sent as `login`. |
 
@@ -82,11 +85,19 @@ Commerce and account events call `hrd.track()` after `window.hrd.track` is a fun
 
 ## Purchase deduplication
 
-A confirmation reload must not send a second `purchase`. The module records the order reference in the PrestaShop cookie and, when PHP has a session, in `$_SESSION`. The browser also writes `localStorage` and `sessionStorage` under `hardalanalytics:purchase:{transaction_id}` before the event is queued. A full-page cache can still serve the confirmation HTML; the browser keys are what stop the second send.
+A confirmation reload must not send a second `purchase`. The private purchase request uses the confirmation URL’s cart ID and order key. The server verifies the shop, cart, key and signed-in customer. After tracker handoff the browser records a shop, tenant and source-scoped reference and acknowledges it to the server. PrestaShop keeps a bounded cookie and PHP session history when available.
+
+## Delivery and caching
+
+Cacheable HTML carries public configuration and catalog IDs. Prices, cart contents, order data and identity come from private, no-store POST requests. The same-origin bootstrap returns a shop and destination-scoped token. See [local Postman examples](postman/prestashop.postman_collection.json). Keep the three module routes out of shared caches. Keep full-page caches separate by shop, page and language.
+
+The tracker flushes accepted events on page exit. The module retries a late tracker every two seconds after the initial fast polling period. Up to 100 unsent events or unresolved actions transfer through tab storage for five minutes on navigation. Denied storage falls back to memory. Navigation is never delayed. A browser closing before handoff, blocked storage or simultaneous tabs can still affect delivery.
+
+Prices use the active currency precision. Cart-wide merchandise reductions are allocated proportionally in minor units. A line can split across two unit prices when the reduction is indivisible. Free shipping affects shipping separately. Lists use at most 48 distinct product and combination pairs per snapshot.
 
 ## Consent
 
-The module does not ship a cookie banner. Any consent tool can call the bridge after the storefront script has loaded:
+The module does not ship a cookie banner. A CMP can set `window.hardalAnalyticsConsent` to `"granted"` or `"denied"` before module startup. Any consent tool can call the bridge after the storefront script has loaded:
 
 ```javascript
 HardalPrestashop.consent("granted");
@@ -100,13 +111,13 @@ The same states are accepted from:
 
 PrestaShop 8 and 9 do not include a cookie banner in core. `psgdpr` records form checkboxes; it does not emit a cookie-consent event. Point the banner you actually use at `HardalPrestashop.consent`.
 
-The bridge waits until `hrd.consent` exists, then calls `hrd.consent("granted")` or `hrd.consent("denied")`. It also wraps later calls to `hrd.consent` so a tool that calls the tracker directly is still observed.
+Only an explicit analytics decision is appropriate. A registration checkbox does not authorize identity. The bridge waits until `hrd.consent` exists, then calls `hrd.consent("granted")` or `hrd.consent("denied")`. It also wraps later calls to `hrd.consent` so a tool that calls the tracker directly is still observed.
 
 ## Identify
 
 **Identify logged-in customers** defaults to on. `hrd.identify(userId, traits)` runs only when `hrd.consentStatus().data.consent === "granted"`, including when consent later changes to granted.
 
-`userId` is the PrestaShop customer id. Traits are only the non-empty values among `email`, `firstName`, `lastName`, `phone`, `city`, `state`, `zip`, and `country`. They are loaded from `module/hardalanalytics/identity`, which is `Cache-Control: private, no-store`. Guests get `{ "ok": false }` and no traits. The page HTML never contains the customer’s email or name, so a cached guest page cannot leak them.
+`userId` is the PrestaShop customer id. Phone is numeric and country is an ISO code. Address traits require an address owned by the current customer. Traits are only the non-empty values among `email`, `firstName`, `lastName`, `phone`, `city`, `state`, `zip`, and `country`. They are loaded from `module/hardalanalytics/identity`, which is `Cache-Control: private, no-store`. Guests get `{ "ok": false }` and no traits. The page HTML never contains the customer’s email or name, so a cached guest page cannot leak them.
 
 ## Remove an existing theme snippet
 
@@ -122,7 +133,7 @@ If the theme already contains a Hardal `<script src=".../tracker.js">` tag, remo
 ## PrestaShop 8 and 9
 
 - Classic (PrestaShop 8 default) and Hummingbird (PrestaShop 9 default) both load the core `prestashop` event bus. `updateCart`, `updatedDeliveryForm`, `termsUpdated`, `clickQuickView`, and `updateProductList` are the same event names. The storefront script waits until `prestashop.on` exists, because theme JavaScript is not ready during `<head>`.
-- Checkout is still the `order` front controller. `begin_checkout` fires when that page opens, not on every step. Carrier and payment events fire when those steps change.
+- Checkout uses the `order` front controller. Link and page triggers share a deduplication guard. Carrier and payment events fire when those steps change.
 - `add_to_cart` / `remove_from_cart` depend on the core `updateCart` event. A theme that never emits it will not send those two events.
 - Tax-excluded prices use `Product::getPriceStatic(..., $usetax = false)`, which is still the compatibility API on PrestaShop 8 and 9.
 - There is no per-shop settings screen. Values are stored with PrestaShop’s normal configuration context.
@@ -133,8 +144,8 @@ If the theme already contains a Hardal `<script src=".../tracker.js">` tag, remo
 bash scripts/verify.sh
 ```
 
-That runs `php -l` on every PHP file, `php tests/run.php`, `node tests/js/events.test.js`, and `scripts/build-zip.sh`. The zip’s top folder is `hardalanalytics/`, with `index.php` guards and `LICENSE`, ready for Module Manager.
+That runs `php -l` on every PHP file, `php tests/run.php`, `node tests/js/events.test.js`, `node tests/js/branch-name.test.mjs`, and `scripts/build-zip.sh`. The zip’s top folder is `hardalanalytics/`, with `index.php` guards and `LICENSE`, ready for Module Manager.
 
 GitHub Actions runs the same script as the `validate` workflow, job `checks`, on pull requests and on pushes to `main`.
 
-Requires PHP 8.1+ (PrestaShop 8’s minimum) and Node.js to run the JavaScript tests. No Composer install and no PrestaShop checkout are required for the unit tests.
+Use PHP 7.4–8.4 and Node.js to run the JavaScript tests. No Composer install and no PrestaShop checkout are required for the unit tests.

@@ -148,7 +148,7 @@ async function main() {
   const removed = hardal.parseRemovedItem(hatEvent('delete-from-cart', 1, 0), 'EUR');
   check(removed && removed.fallback.value === 10, 'remove_from_cart uses the tax-excluded price');
   check(hardal.taxExcludedUnit({ price: '€12.00', price_amount: 12 }) === null, 'a formatted price is not treated as tax-excluded');
-  check(hardal.itemIdFromProduct === undefined || true, 'item id helper stays internal');
+  check(hardal.itemIdFromProduct === undefined, 'item id helper stays internal');
 
   const cartShop = fakeWindow();
   const requests = [];
@@ -477,6 +477,33 @@ async function main() {
   ], { transaction_id: 'ORD-20260615-7891' });
   check(docs.value === 214.98, 'purchase value is the sum of item prices');
   check(docs.tax === undefined && docs.shipping === undefined, 'the item builder does not invent tax or shipping');
+
+  const blocked = fakeWindow();
+  for (const key of ['localStorage', 'sessionStorage']) {
+    Object.defineProperty(blocked, key, { get() { throw new Error('SecurityError'); } });
+  }
+  Object.defineProperty(blocked.document, 'cookie', { get() { throw new Error('SecurityError'); } });
+  const late = hardal.createBrowserApi(blocked, { autoBoot: false, maxAttempts: 1 });
+  late.consent('granted');
+  late.consent('denied');
+  late.boot({ ready: true, events: [{ name: 'view_item', payload: viewPayload }] });
+  late.trackPurchase(purchasePayload);
+  check(!late.trackPurchase(purchasePayload), 'blocked storage retains in-memory purchase guard');
+  blocked._flush();
+  const delayed = [];
+  blocked.hrd = { consent: s => delayed.push(s), track: n => delayed.push(n) };
+  blocked._flush();
+  blocked._flush();
+  checkDeep(delayed, ['denied', 'view_item', 'purchase'], 'latest consent precedes late tracker drain even with denied getters');
+  check(hardal.normalizeConsent({ accepted: 'false' }) !== 'granted', 'string false cannot authorize identity');
+  check(hardal.normalizeConsent({ accepted: true, analytics_storage: 'denied' }) === 'denied', 'analytics choice takes priority');
+  checkDeep(hardal.nonEmptyTraits({ phone: '+33 10', country: 'FR' }), { phone: 3310, country: 'FR' }, 'phone uses numeric contract');
+  const stalled = hardal.createQueue({ getHrd: () => null, schedule() {} });
+  for (let i = 0; i < 500; i++) stalled.enqueue('select_item', { i });
+  check(stalled.pending().length <= 100, 'unavailable tracker backlog is bounded');
+  updateCart({ reason: deletion, resp: { ok: true } });
+  checkDeep(requests, [1, 3, 4, 4], 'duplicate deletion has no delta');
+  await require('./storefront.cjs')({ hardal, check, checkDeep, fakeWindow, hatEvent, viewPayload, listingConfig });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {

@@ -19,6 +19,18 @@ if (!defined('_PS_VERSION_')) {
  */
 class HardalCatalogMapper
 {
+    private $precision;
+
+    public function __construct($precision = 2)
+    {
+        $this->precision = max(0, min(6, (int) $precision));
+    }
+
+    public function scale()
+    {
+        return 10 ** $this->precision;
+    }
+
     /**
      * @param array<string, mixed> $row
      *
@@ -27,7 +39,7 @@ class HardalCatalogMapper
     public function item(array $row, $quantityOverride = null)
     {
         $unit = $this->unitPriceExclTax($row);
-        if ($unit === null) {
+        if ($unit === null || !is_finite($unit) || $unit < 0) {
             return null;
         }
 
@@ -297,6 +309,6 @@ class HardalCatalogMapper
 
     public function money($amount)
     {
-        return round((float) $amount, 2);
+        return round((float) $amount, $this->precision);
     }
 }

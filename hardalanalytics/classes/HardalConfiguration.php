@@ -1,0 +1,224 @@
+<?php
+
+if (!defined('_PS_VERSION_')) {
+    exit;
+}
+
+trait HardalConfiguration
+{
+    public function getContent()
+    {
+        $html = '';
+
+        if (Tools::isSubmit('submitHardalanalytics') && ($_SERVER['REQUEST_METHOD'] ?? 'POST') === 'POST') {
+            $result = $this->validator->validate([
+                'tracking_domain' => (string) Tools::getValue(self::KEY_DOMAIN, ''),
+                'tenant_id' => (string) Tools::getValue(self::KEY_TENANT, ''),
+                'source_id' => (string) Tools::getValue(self::KEY_SOURCE, ''),
+                'auto_track' => Tools::getValue(self::KEY_AUTO),
+                'spa' => Tools::getValue(self::KEY_SPA),
+            ]);
+
+            if ($result['valid']) {
+                $result['settings']['identify'] = $this->validator->submittedSwitch(Tools::getValue(self::KEY_IDENTIFY));
+                $this->persistSettings($result['settings']);
+                $html .= $this->displayConfirmation($this->l('Settings saved.'));
+            } else {
+                $messages = [];
+                foreach ($result['errors'] as $code) {
+                    $messages[] = htmlspecialchars($this->translateError($code), ENT_QUOTES, 'UTF-8');
+                }
+                $html .= $this->displayError(implode('<br>', $messages));
+            }
+        }
+
+        return $html . $this->renderForm();
+    }
+
+    private function readSettings()
+    {
+        return [
+            'tracking_domain' => (string) $this->shopSetting(self::KEY_DOMAIN),
+            'tenant_id' => (string) $this->shopSetting(self::KEY_TENANT),
+            'source_id' => (string) $this->shopSetting(self::KEY_SOURCE),
+            'auto_track' => $this->storedSwitch(self::KEY_AUTO),
+            'spa' => $this->storedSwitch(self::KEY_SPA),
+            'identify' => $this->storedSwitch(self::KEY_IDENTIFY),
+        ];
+    }
+
+    private function storedSwitch($key)
+    {
+        $value = $this->shopSetting($key);
+
+        return $value === false ? null : $value;
+    }
+
+    private function persistSettings(array $settings)
+    {
+        Configuration::updateValue(self::KEY_DOMAIN, $settings['tracking_domain']);
+        Configuration::updateValue(self::KEY_TENANT, $settings['tenant_id']);
+        Configuration::updateValue(self::KEY_SOURCE, $settings['source_id']);
+        Configuration::updateValue(self::KEY_AUTO, !empty($settings['auto_track']) ? 1 : 0);
+        Configuration::updateValue(self::KEY_SPA, !empty($settings['spa']) ? 1 : 0);
+        Configuration::updateValue(self::KEY_IDENTIFY, !empty($settings['identify']) ? 1 : 0);
+    }
+
+    private function translateError($code)
+    {
+        switch ($code) {
+            case 'domain_required':
+                return $this->l('Tracking domain is required.');
+            case 'domain_invalid':
+                return $this->l('Tracking domain must be an HTTPS URL with no path, query, or fragment. Example: https://analytics.example.com');
+            case 'tenant_required':
+                return $this->l('Tenant ID is required.');
+            case 'tenant_invalid':
+                return $this->l('Tenant ID is invalid. Enter the UUID from Hardal Setup.');
+            case 'source_required':
+                return $this->l('Source ID is required.');
+            case 'source_invalid':
+                return $this->l('Source ID is invalid. Enter the UUID from Hardal Setup.');
+            default:
+                return $this->l('Settings could not be saved.');
+        }
+    }
+
+    private function renderForm()
+    {
+        $helper = new HelperForm();
+        $helper->show_toolbar = false;
+        $helper->table = isset($this->table) ? $this->table : $this->name;
+        $helper->module = $this;
+        $helper->default_form_language = isset($this->context->language->id) ? (int) $this->context->language->id : 1;
+        $allow = Configuration::get('PS_BO_ALLOW_EMPLOYEE_FORM_LANG');
+        $helper->allow_employee_form_lang = $allow ? (int) $allow : 0;
+        $helper->identifier = isset($this->identifier) ? $this->identifier : 'id_module';
+        $helper->submit_action = 'submitHardalanalytics';
+        $helper->currentIndex = $this->adminConfigureUrl();
+        $helper->token = Tools::getAdminTokenLite('AdminModules');
+        $languages = [];
+        if (isset($this->context->controller) && is_object($this->context->controller) && method_exists($this->context->controller, 'getLanguages')) {
+            $languages = $this->context->controller->getLanguages();
+        }
+        $helper->tpl_vars = [
+            'fields_value' => $this->formValues(),
+            'languages' => $languages,
+            'id_language' => $helper->default_form_language,
+        ];
+
+        return $helper->generateForm([$this->formFields()]);
+    }
+
+    private function adminConfigureUrl()
+    {
+        $link = isset($this->context->link) ? $this->context->link : null;
+        $base = (is_object($link) && method_exists($link, 'getAdminLink'))
+            ? (string) $link->getAdminLink('AdminModules', false)
+            : 'index.php?controller=AdminModules';
+
+        return $base
+            . '&configure=' . $this->name
+            . '&tab_module=' . $this->tab
+            . '&module_name=' . $this->name;
+    }
+
+    private function formValues()
+    {
+        $settings = $this->readSettings();
+        $ready = $this->validator->ready($settings);
+
+        return [
+            self::KEY_DOMAIN => (string) $settings['tracking_domain'],
+            self::KEY_TENANT => (string) $settings['tenant_id'],
+            self::KEY_SOURCE => (string) $settings['source_id'],
+            self::KEY_AUTO => $ready['ok']
+                ? ($ready['settings']['auto_track'] ? 1 : 0)
+                : ($this->validator->normalizeSwitch($settings['auto_track'], true) ? 1 : 0),
+            self::KEY_SPA => $ready['ok']
+                ? ($ready['settings']['spa'] ? 1 : 0)
+                : ($this->validator->normalizeSwitch($settings['spa'], true) ? 1 : 0),
+            self::KEY_IDENTIFY => $this->identifyEnabled($settings) ? 1 : 0,
+        ];
+    }
+
+    private function formFields()
+    {
+        return [
+            'form' => [
+                'legend' => [
+                    'title' => $this->l('Hardal settings'),
+                    'icon' => 'icon-bar-chart',
+                ],
+                'description' => $this->l('Nothing is added to the storefront until the tracking domain, tenant ID, and source ID are all valid. Copy them from Hardal → Setup.'),
+                'input' => [
+                    [
+                        'type' => 'text',
+                        'label' => $this->l('Tracking domain'),
+                        'name' => self::KEY_DOMAIN,
+                        'required' => true,
+                        'desc' => $this->l('HTTPS base URL only, with no path. Example: https://analytics.example.com'),
+                    ],
+                    [
+                        'type' => 'text',
+                        'label' => $this->l('Tenant ID'),
+                        'name' => self::KEY_TENANT,
+                        'required' => true,
+                    ],
+                    [
+                        'type' => 'text',
+                        'label' => $this->l('Source ID'),
+                        'name' => self::KEY_SOURCE,
+                        'required' => true,
+                    ],
+                    [
+                        'type' => 'switch',
+                        'label' => $this->l('Auto-track'),
+                        'name' => self::KEY_AUTO,
+                        'is_bool' => true,
+                        'desc' => $this->l('When on, the tracker collects page views, scroll, and outbound clicks. Default: on.'),
+                        'values' => [
+                            ['id' => 'auto_on', 'value' => 1, 'label' => $this->l('Yes')],
+                            ['id' => 'auto_off', 'value' => 0, 'label' => $this->l('No')],
+                        ],
+                    ],
+                    [
+                        'type' => 'switch',
+                        'label' => $this->l('SPA tracking'),
+                        'name' => self::KEY_SPA,
+                        'is_bool' => true,
+                        'desc' => $this->l('When on, the tracker follows History API and hash route changes. Default: on.'),
+                        'values' => [
+                            ['id' => 'spa_on', 'value' => 1, 'label' => $this->l('Yes')],
+                            ['id' => 'spa_off', 'value' => 0, 'label' => $this->l('No')],
+                        ],
+                    ],
+                    [
+                        'type' => 'switch',
+                        'label' => $this->l('Identify logged-in customers'),
+                        'name' => self::KEY_IDENTIFY,
+                        'is_bool' => true,
+                        'desc' => $this->l('When on, hrd.identify() runs only after the visitor grants consent. Default: on. Traits are loaded from an uncached request and are not written into the page.'),
+                        'values' => [
+                            ['id' => 'identify_on', 'value' => 1, 'label' => $this->l('Yes')],
+                            ['id' => 'identify_off', 'value' => 0, 'label' => $this->l('No')],
+                        ],
+                    ],
+                ],
+                'submit' => [
+                    'title' => $this->l('Save'),
+                    'name' => 'submitHardalanalytics',
+                ],
+            ],
+        ];
+    }
+
+    private function shopSetting($key)
+    {
+        if ($this->isBackOffice()) {
+            return Configuration::get($key);
+        }
+
+        return Configuration::get($key, null, $this->context->shop->id_shop_group ?? null, $this->context->shop->id ?? null);
+    }
+}

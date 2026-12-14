@@ -1,0 +1,281 @@
+{
+  "info": {
+    "name": "Hardal PrestaShop storefront",
+    "description": "Local test shop only. Use the scope from the module config and the same session throughout. Run identity only with consent. Order acknowledgement and account consumption change test state.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base",
+      "value": "https://localhost/module/hardalanalytics"
+    },
+    {
+      "key": "scope",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Get storefront token",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/authevent?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "bootstrap",
+              "value": "1"
+            },
+            {
+              "key": "scope_id",
+              "value": "{{scope}}"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.variables.set('csrf', pm.response.json().token);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Consume pending events",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/authevent?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{csrf}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": []
+        }
+      }
+    },
+    {
+      "name": "Consented identity",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/identity?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{csrf}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "consent",
+              "value": "granted"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Cart",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{csrf}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "scope",
+              "value": "cart"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Product",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{csrf}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "id_product",
+              "value": "3"
+            },
+            {
+              "key": "id_product_attribute",
+              "value": "0"
+            },
+            {
+              "key": "quantity",
+              "value": "1"
+            },
+            {
+              "key": "price_quantity",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Listing",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{csrf}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "scope",
+              "value": "list"
+            },
+            {
+              "key": "item_list_id",
+              "value": "search"
+            },
+            {
+              "key": "item_list_name",
+              "value": "Search Results"
+            },
+            {
+              "key": "products",
+              "value": "3-0,4-7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Confirmed order",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{csrf}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "scope",
+              "value": "purchase"
+            },
+            {
+              "key": "cart_id",
+              "value": "{{cart}}"
+            },
+            {
+              "key": "order_key",
+              "value": "{{orderKey}}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Acknowledge tracker handoff",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/snapshot?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{csrf}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "scope",
+              "value": "purchase"
+            },
+            {
+              "key": "cart_id",
+              "value": "{{cart}}"
+            },
+            {
+              "key": "order_key",
+              "value": "{{orderKey}}"
+            },
+            {
+              "key": "received",
+              "value": "1"
+            },
+            {
+              "key": "transaction_id",
+              "value": "{{reference}}"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

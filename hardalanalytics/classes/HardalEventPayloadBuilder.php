@@ -22,7 +22,7 @@ class HardalEventPayloadBuilder
     /** @var HardalCatalogMapper */
     private $catalog;
 
-    public function __construct(HardalCatalogMapper $catalog = null)
+    public function __construct(?HardalCatalogMapper $catalog = null)
     {
         $this->catalog = $catalog ?: new HardalCatalogMapper();
     }
@@ -123,9 +123,9 @@ class HardalEventPayloadBuilder
      *
      * @return array<string, mixed>|null
      */
-    public function beginCheckout($currency, array $rows, $coupon = null)
+    public function beginCheckout($currency, array $rows, $coupon = null, $discount = 0)
     {
-        return $this->basket($currency, $rows, ['coupon' => $coupon]);
+        return $this->basket($currency, $rows, ['coupon' => $coupon, 'discount' => $discount]);
     }
 
     /**
@@ -173,7 +173,7 @@ class HardalEventPayloadBuilder
     public function purchase($transactionId, $currency, array $rows, array $totals = [])
     {
         $transactionId = trim((string) $transactionId);
-        $built = $this->basket($currency, $rows, []);
+        $built = $this->basket($currency, $rows, $totals);
         if ($transactionId === '' || $built === null) {
             return null;
         }
@@ -242,6 +242,9 @@ class HardalEventPayloadBuilder
             return null;
         }
 
+        if (!empty($extra['discount']) && $extra['discount'] > 0) {
+            $items = $this->allocateDiscount($items, $extra['discount']);
+        }
         $payload = $this->commerce($currency, $items);
         $coupon = $this->coupon(isset($extra['coupon']) ? $extra['coupon'] : null);
         $ordered = [
@@ -301,12 +304,12 @@ class HardalEventPayloadBuilder
     {
         $value = 0.0;
         foreach ($items as $item) {
-            $value += round($item['price'] * $item['quantity'], 2);
+            $value += $this->money($item['price'] * $item['quantity']);
         }
 
         return [
             'currency' => $currency,
-            'value' => round($value, 2),
+            'value' => $this->money($value),
             'items' => $items,
         ];
     }
@@ -331,6 +334,53 @@ class HardalEventPayloadBuilder
 
     private function money($amount)
     {
-        return round((float) $amount, 2);
+        return $this->catalog->money($amount);
+    }
+
+    public function refund($reference, $currency, $amount)
+    {
+        $iso = $this->currency($currency);
+        $value = $this->money($amount);
+        if (!$iso || !trim((string) $reference) || $value <= 0) {
+            return null;
+        }
+
+        return ['transaction_id' => trim((string) $reference), 'currency' => $iso, 'value' => $value];
+    }
+
+    // Allocate basket reductions in minor units. Split a line at most once
+    // when one unit must absorb an extra cent to preserve the exact total.
+    private function allocateDiscount(array $items, $amount)
+    {
+        $scale = $this->catalog->scale();
+        $gross = 0;
+        foreach ($items as $item) {
+            $gross += (int) round($item['price'] * $scale) * $item['quantity'];
+        }
+        $remaining = min($gross, (int) round($amount * $scale));
+        $result = [];
+        foreach ($items as $item) {
+            $qty = $item['quantity'];
+            $line = (int) round($item['price'] * $scale) * $qty;
+            $share = $gross ? (int) round($remaining * $line / $gross) : 0;
+            $gross -= $line;
+            $remaining -= $share;
+            $extra = $share % $qty;
+            foreach ([$qty - $extra, $extra] as $offset => $count) {
+                if (!$count) {
+                    continue;
+                }
+                $part = $item;
+                $part['quantity'] = $count;
+                $cut = (intdiv($share, $qty) + $offset) / $scale;
+                $part['price'] = $this->money($item['price'] - $cut);
+                if ($cut > 0) {
+                    $part['discount'] = $this->money(($item['discount'] ?? 0) + $cut);
+                }
+                $result[] = $part;
+            }
+        }
+
+        return $result;
     }
 }

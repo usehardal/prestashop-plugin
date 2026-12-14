@@ -17,7 +17,6 @@ if (!defined('_PS_VERSION_')) {
 class HardalSettingsValidator
 {
     public const DOMAIN_MAX_LENGTH = 255;
-    public const ID_MAX_LENGTH = 128;
 
     /**
      * Validate a configuration form submission.
@@ -86,6 +85,7 @@ class HardalSettingsValidator
                 'tracking_domain' => $domain['value'],
                 'tenant_id' => $tenant['value'],
                 'source_id' => $source['value'],
+                'identify' => $this->normalizeSwitch($input['identify'] ?? null, true),
                 'auto_track' => $this->normalizeSwitch(isset($input['auto_track']) ? $input['auto_track'] : null, true),
                 'spa' => $this->normalizeSwitch(isset($input['spa']) ? $input['spa'] : null, true),
             ],
@@ -126,7 +126,7 @@ class HardalSettingsValidator
         }
 
         $host = strtolower((string) $parts['host']);
-        if (!preg_match('/^[a-z0-9.-]+$/', $host) || $host[0] === '.' || substr($host, -1) === '.') {
+        if (!filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) || $host[0] === '.' || substr($host, -1) === '.') {
             return ['ok' => false, 'error' => 'domain_invalid'];
         }
 
@@ -157,7 +157,7 @@ class HardalSettingsValidator
             return ['ok' => false, 'error' => 'required'];
         }
 
-        if (strlen($value) > self::ID_MAX_LENGTH || !preg_match('/^[A-Za-z0-9._-]+$/', $value)) {
+        if (!preg_match('/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iD', $value)) {
             return ['ok' => false, 'error' => 'invalid'];
         }
 

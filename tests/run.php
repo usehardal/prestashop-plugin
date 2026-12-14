@@ -7,6 +7,8 @@ require __DIR__ . '/php/events_test.php';
 require __DIR__ . '/php/purchase_dedup_test.php';
 require __DIR__ . '/php/module_test.php';
 
+require __DIR__ . '/php/ajax_test.php';
+
 $backoffice = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/php/backoffice_constant_test.php');
 passthru($backoffice, $backofficeStatus);
 if ($backofficeStatus !== 0) {
