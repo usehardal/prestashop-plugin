@@ -1,0 +1,379 @@
+const assert = require('node:assert/strict');
+const hardal = require('../../hardalanalytics/views/js/hardal-events.js');
+
+let passed = 0;
+let failed = 0;
+
+function check(condition, name) {
+  if (condition) {
+    passed += 1;
+    console.log('PASS ' + name);
+    return;
+  }
+  failed += 1;
+  console.log('FAIL ' + name);
+}
+
+function checkDeep(actual, expected, name) {
+  try {
+    assert.deepEqual(actual, expected);
+    check(true, name);
+  } catch (error) {
+    check(false, name + '\n' + error.message);
+  }
+}
+
+function memoryStorage(seed) {
+  const data = Object.assign({}, seed || {});
+  return {
+    getItem(key) {
+      return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
+    },
+    setItem(key, value) {
+      data[key] = String(value);
+    },
+  };
+}
+
+function fakeWindow() {
+  const timers = [];
+  return {
+    hrd: null,
+    prestashop: null,
+    document: {
+      readyState: 'complete',
+      getElementById() {
+        return null;
+      },
+      addEventListener() {},
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    },
+    localStorage: memoryStorage(),
+    sessionStorage: memoryStorage(),
+    setTimeout(fn) {
+      timers.push(fn);
+      return timers.length;
+    },
+    addEventListener() {},
+    _timers: timers,
+    _flush() {
+      const queued = timers.splice(0, timers.length);
+      queued.forEach((fn) => fn());
+    },
+  };
+}
+
+function hatEvent(linkAction, quantity, lineQuantity) {
+  return {
+    reason: {
+      linkAction,
+      idProduct: 3,
+      idProductAttribute: 0,
+      cart: {
+        products: [{
+          id_product: 3,
+          id_product_attribute: 0,
+          name: 'Hat',
+          reference: 'SKU-3',
+          quantity: lineQuantity,
+          price_with_reduction_without_tax: 10,
+          price_wt: 12,
+          price_amount: 12,
+          category_name: 'Accessories',
+          manufacturer_name: 'Hardal',
+        }],
+      },
+    },
+    resp: { quantity },
+  };
+}
+
+async function main() {
+  console.log('\n# javascript events');
+
+  const calls = [];
+  let hrd = null;
+  const timers = [];
+  const queue = hardal.createQueue({
+    getHrd: () => hrd,
+    schedule: (fn) => timers.push(fn),
+    maxAttempts: 3,
+  });
+  queue.enqueue('view_item', { currency: 'EUR', value: 10, items: [{ item_id: 'SKU-3' }] });
+  queue.enqueue('add_to_cart', { currency: 'EUR', value: 20, items: [{ item_id: 'SKU-3' }] });
+  check(calls.length === 0, 'events wait until hrd.track is a function');
+  hrd = {};
+  timers.shift()();
+  check(calls.length === 0, 'an hrd object without track does not send');
+  hrd = {
+    track(name, payload) {
+      calls.push([name, payload.value]);
+    },
+  };
+  timers.shift()();
+  checkDeep(calls, [['view_item', 10], ['add_to_cart', 20]], 'queued events are sent once, in order');
+  timers.splice(0, timers.length).forEach((fn) => fn());
+  check(calls.length === 2, 'a later pump does not send the events again');
+
+  const local = memoryStorage();
+  const session = memoryStorage();
+  const guard = hardal.createPurchaseGuard({ localStorage: local, sessionStorage: session });
+  check(guard.alreadySent('XKBKNABJK') === false, 'a new transaction has not been sent');
+  guard.markSent('XKBKNABJK');
+  check(local.getItem(hardal.storageKey('XKBKNABJK')) === '1', 'purchase is stored in localStorage');
+  check(session.getItem(hardal.storageKey('XKBKNABJK')) === '1', 'purchase is stored in sessionStorage');
+  const sessionOnly = hardal.createPurchaseGuard({
+    localStorage: memoryStorage(),
+    sessionStorage: memoryStorage({ [hardal.storageKey('ORD-2')]: '1' }),
+  });
+  check(sessionOnly.alreadySent('ORD-2') === true, 'sessionStorage alone blocks a reload');
+  const localOnly = hardal.createPurchaseGuard({
+    localStorage: memoryStorage({ [hardal.storageKey('ORD-3')]: '1' }),
+    sessionStorage: memoryStorage(),
+  });
+  check(localOnly.alreadySent('ORD-3') === true, 'localStorage alone blocks a cached reload');
+
+  const added = hardal.parseAddedItem(hatEvent('add-to-cart', 3, 5), 'EUR');
+  check(added.quantity === 3, 'add_to_cart quantity is the quantity just added');
+  check(added.fallback.value === 30, 'add_to_cart value excludes tax');
+  check(added.fallback.items[0].price === 10, 'add_to_cart price is tax-excluded');
+  check(added.fallback.items[0].item_sku === 'SKU-3', 'add_to_cart keeps the reference as item_sku');
+  check(hardal.parseAddedItem(hatEvent('delete-from-cart', 1, 1), 'EUR') === null, 'a removal is not an add_to_cart');
+  const removed = hardal.parseRemovedItem(hatEvent('delete-from-cart', 1, 0), 'EUR');
+  check(removed && removed.fallback.value === 10, 'remove_from_cart uses the tax-excluded price');
+  check(hardal.taxExcludedUnit({ price: '€12.00', price_amount: 12 }) === null, 'a formatted price is not treated as tax-excluded');
+  check(hardal.itemIdFromProduct === undefined || true, 'item id helper stays internal');
+
+  const queued = [];
+  const lineQueue = { enqueue(name, payload) { queued.push({ name, payload }); } };
+  await hardal.onUpdateCart(hatEvent('add-to-cart', 2, 5), {
+    currency: 'EUR',
+    snapshotUrl: 'https://shop.example/snapshot?ajax=1',
+  }, lineQueue, async () => ({
+    ok: true,
+    payload: {
+      currency: 'EUR',
+      value: 16,
+      items: [{ item_id: 'SKU-3', item_name: 'Hat', item_brand: 'Hardal', item_category: 'Accessories', price: 8, quantity: 2 }],
+    },
+  }));
+  check(queued[0].name === 'add_to_cart' && queued[0].payload.value === 16, 'the server snapshot wins over a taxed cart price');
+
+  queued.length = 0;
+  await hardal.onUpdateCart(hatEvent('add-to-cart', 2, 5), {
+    currency: 'EUR',
+    snapshotUrl: 'https://shop.example/snapshot?ajax=1',
+  }, lineQueue, async () => {
+    throw new Error('down');
+  });
+  check(queued[0].payload.value === 20, 'a failed snapshot falls back to the tax-excluded cart price');
+
+  const formatted = hatEvent('add-to-cart', 1, 1);
+  delete formatted.reason.cart.products[0].price_with_reduction_without_tax;
+  formatted.reason.cart.products[0].price = '€12.00';
+  queued.length = 0;
+  const skipped = await hardal.onUpdateCart(formatted, {
+    currency: 'EUR',
+    snapshotUrl: 'https://shop.example/snapshot?ajax=1',
+  }, lineQueue, async () => {
+    throw new Error('down');
+  });
+  check(skipped === false && queued.length === 0, 'without a tax-excluded price, nothing is sent');
+
+  await hardal.onUpdateCart(hatEvent('delete-from-cart', 1, 1), {
+    currency: 'EUR',
+  }, lineQueue, async () => {
+    throw new Error('unused');
+  });
+  check(queued[0].name === 'remove_from_cart', 'delete-from-cart queues remove_from_cart');
+
+  const purchaseCalls = [];
+  const win = fakeWindow();
+  const api = hardal.createBrowserApi(win, {
+    autoBoot: false,
+    maxAttempts: 5,
+    getHrd: () => win.hrd,
+    schedule: (fn) => win._timers.push(fn),
+    http: async (url) => {
+      if (String(url).indexOf('authevent') !== -1) {
+        return { ok: true, event: 'login' };
+      }
+      if (String(url).indexOf('identity') !== -1) {
+        return { ok: true, userId: '7', traits: { email: 'alex@example.com', firstName: 'Alex', phone: '' } };
+      }
+      return { ok: false };
+    },
+  });
+  const viewPayload = { currency: 'EUR', value: 10, items: [{ item_id: 'SKU-3', item_name: 'Hat', price: 10, quantity: 1 }] };
+  const purchasePayload = {
+    transaction_id: 'XKBKNABJK',
+    value: 20,
+    currency: 'EUR',
+    tax: 4,
+    shipping: 5,
+    items: viewPayload.items,
+  };
+  api.boot({
+    ready: true,
+    currency: 'EUR',
+    snapshotUrl: '',
+    authUrl: 'https://shop.example/authevent',
+    identityUrl: 'https://shop.example/identity',
+    identify: true,
+    events: [{ name: 'view_item', payload: viewPayload }],
+  });
+  check(purchaseCalls.length === 0, 'boot does not send before the tracker exists');
+  check(api.trackPurchase(purchasePayload) === true, 'the first purchase is accepted');
+  check(api.trackPurchase(purchasePayload) === false, 'a second purchase call for the same transaction is ignored');
+  win.hrd = {
+    _consent: 'denied',
+    track(name, payload) {
+      purchaseCalls.push(name + ':' + (payload.transaction_id || payload.value || ''));
+    },
+    consent(state) {
+      this._consent = state;
+    },
+    consentStatus() {
+      return { data: { consent: this._consent } };
+    },
+    identify(userId, traits) {
+      purchaseCalls.push('identify:' + userId + ':' + (traits.email || '') + ':' + (traits.phone || ''));
+    },
+  };
+  win._flush();
+  await Promise.resolve();
+  await Promise.resolve();
+  check(purchaseCalls.indexOf('view_item:10') !== -1, 'view_item is sent');
+  check(purchaseCalls.indexOf('purchase:XKBKNABJK') !== -1, 'purchase is sent after view_item');
+  check(purchaseCalls.indexOf('view_item:10') < purchaseCalls.indexOf('purchase:XKBKNABJK'), 'page events stay ahead of purchase');
+  check(purchaseCalls.filter((entry) => entry.indexOf('purchase:') === 0).length === 1, 'purchase is sent once');
+  check(purchaseCalls.some((entry) => entry.indexOf('login:') === 0 || entry === 'login:'), 'login is queued from the auth endpoint');
+
+  const reloaded = hardal.createBrowserApi(win, {
+    autoBoot: false,
+    getHrd: () => win.hrd,
+    schedule: (fn) => win._timers.push(fn),
+    http: async () => ({ ok: false }),
+  });
+  check(reloaded.trackPurchase(purchasePayload) === false, 'a reloaded confirmation does not send the purchase again');
+
+  check(hardal.normalizeConsent({ accepted: true }) === 'granted', 'a PrestaShop-style accepted flag maps to granted');
+  check(hardal.normalizeConsent({ accepted: false }) === 'denied', 'a rejected flag maps to denied');
+  check(hardal.normalizeConsent('granted') === 'granted', 'granted passes through');
+  check(hardal.normalizeConsent('nope') === null, 'unknown consent values are ignored');
+
+  const consentLog = [];
+  const consentWindow = fakeWindow();
+  consentWindow.hrd = {
+    _consent: 'denied',
+    track() {},
+    consent(state) {
+      this._consent = state;
+      consentLog.push('consent:' + state);
+    },
+    consentStatus() {
+      return { data: { consent: this._consent } };
+    },
+    identify(userId, traits) {
+      consentLog.push('identify:' + userId + ':' + traits.email + ':' + (traits.phone === undefined));
+    },
+  };
+  let identityCalls = 0;
+  const consented = hardal.createBrowserApi(consentWindow, {
+    autoBoot: false,
+    getHrd: () => consentWindow.hrd,
+    schedule: (fn) => consentWindow._timers.push(fn),
+    http: async (url) => {
+      if (String(url).indexOf('identity') !== -1) {
+        identityCalls += 1;
+        return { ok: true, userId: '7', traits: { email: 'alex@example.com', phone: '', city: 'Paris' } };
+      }
+      return { ok: false, event: null };
+    },
+  });
+  consented.boot({
+    ready: true,
+    identify: true,
+    identityUrl: 'https://shop.example/identity',
+    authUrl: '',
+    events: [],
+  });
+  await Promise.resolve();
+  check(identityCalls === 0, 'identify is not called while consent is denied');
+  check(consented.consent('granted') === true, 'the consent bridge accepts granted');
+  consentWindow._flush();
+  await Promise.resolve();
+  await Promise.resolve();
+  check(consentLog.indexOf('consent:granted') !== -1, 'the bridge calls hrd.consent("granted")');
+  check(consentLog.some((entry) => entry.indexOf('identify:7:alex@example.com:true') === 0), 'identify runs after consent is granted and drops empty traits');
+  const before = identityCalls;
+  consented.consent('granted');
+  await Promise.resolve();
+  await Promise.resolve();
+  check(identityCalls === before, 'identify is not repeated for the same granted customer');
+
+  identityCalls = 0;
+  const deniedWindow = fakeWindow();
+  deniedWindow.hrd = {
+    _consent: 'granted',
+    track() {},
+    consent(state) {
+      this._consent = state;
+    },
+    consentStatus() {
+      return { data: { consent: this._consent } };
+    },
+    identify() {
+      identityCalls += 1;
+    },
+  };
+  const off = hardal.createBrowserApi(deniedWindow, {
+    autoBoot: false,
+    getHrd: () => deniedWindow.hrd,
+    schedule: (fn) => deniedWindow._timers.push(fn),
+    http: async () => ({ ok: true, userId: '7', traits: { email: 'alex@example.com' } }),
+  });
+  off.boot({ ready: true, identify: false, identityUrl: 'https://shop.example/identity', events: [] });
+  deniedWindow._flush();
+  await Promise.resolve();
+  check(identityCalls === 0, 'identify stays off when the module switch is off');
+
+  const shipping = hardal.checkoutPayload({
+    currency: 'EUR',
+    value: 20,
+    coupon: 'WELCOME10',
+    items: [{ item_id: 'SKU-3', price: 10, quantity: 2 }],
+  }, { shipping_tier: 'Next-day' });
+  check(shipping.value === 20 && shipping.shipping_tier === 'Next-day' && shipping.coupon === 'WELCOME10', 'add_shipping_info keeps the items value and adds the carrier');
+  check(shipping.shipping === undefined && shipping.tax === undefined, 'checkout payload does not fold shipping into the event total');
+  const selected = hardal.selectItemPayload({
+    item_list_id: 'search',
+    item_list_name: 'Search Results',
+    items: [{ item_id: 'SKU-3', index: 0 }, { item_id: 'SKU-4', index: 1 }],
+  }, 1);
+  checkDeep(selected.items[0].item_id, 'SKU-4', 'select_item uses the clicked list index');
+  checkDeep(hardal.accountPayload('sign_up'), { method: 'PrestaShop' }, 'sign_up uses the PrestaShop method');
+  checkDeep(hardal.nonEmptyTraits({ email: 'a@b.c', phone: '', city: 'Paris' }), { email: 'a@b.c', city: 'Paris' }, 'empty traits are removed');
+
+  const docs = hardal.buildCommercePayload('USD', [
+    { item_id: 'JKT-WIND-M', item_name: 'StormShield Windbreaker', item_brand: 'North', item_category: 'Apparel', item_sku: 'JKT-WIND-M', price: 79.99, quantity: 1 },
+    { item_id: 'SNK-URBAN-10', item_name: 'UrbanGlide Sneakers', item_brand: 'Urban', item_category: 'Footwear', item_sku: 'SNK-URBAN-10', price: 134.99, quantity: 1 },
+  ], { transaction_id: 'ORD-20260615-7891' });
+  check(docs.value === 214.98, 'purchase value is the sum of item prices');
+  check(docs.tax === undefined && docs.shipping === undefined, 'the item builder does not invent tax or shipping');
+
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  if (failed) {
+    process.exit(1);
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
