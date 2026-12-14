@@ -1,6 +1,18 @@
+<p align="center">
+  <a href="https://usehardal.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://imge.usehardal.com/cdn/logo/new/svg/hnav0hronsb1fttdnmph.svg?raw=1">
+      <source media="(prefers-color-scheme: light)" srcset="https://imge.usehardal.com/cdn/logo/new/svg/ptlior6hfvknmblekenh.svg?raw=1">
+      <img src="https://imge.usehardal.com/cdn/logo/new/svg/ptlior6hfvknmblekenh.svg?raw=1" alt="Hardal" width="180">
+    </picture>
+  </a>
+</p>
+
 # Hardal Analytics for PrestaShop 8 and 9
 
 Version 1.0.0 sends events from the storefront browser on Classic and Hummingbird.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## Setup
 
@@ -65,3 +77,9 @@ Purchases include `transaction_id` (order reference), `value`, `currency`, `tax`
 ## Development
 
 Run `bash scripts/verify.sh` with PHP 7.2.5–8.4 and Node.js 22 for lint, PHP fixtures, browser tests and ZIP validation.
+
+## Links
+
+- [Hardal documentation](https://docs.usehardal.com)
+- [Hardal website](https://usehardal.com)
+- [Report an issue](https://github.com/usehardal/prestashop-plugin/issues)
