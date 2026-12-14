@@ -332,8 +332,12 @@ class Product
         return isset(self::$attributes[$key]) ? self::$attributes[$key] : [];
     }
 
-    public static function getPriceStatic($id, $usetax = true, $idAttribute = null, $decimals = 6, $divisor = null, $onlyReduc = false, $useReduc = true, $quantity = 1)
+    public static $priceCarts = [];
+
+    public static function getPriceStatic($id, $usetax = true, $idAttribute = null, $decimals = 6, $divisor = null, $onlyReduc = false, $useReduc = true, $quantity = 1,
+        $forceAssociatedTax = false, $idCustomer = null, $idCart = null)
     {
+        self::$priceCarts[] = $idCart;
         $key = (int) $id . ':' . ($usetax ? '1' : '0') . ':' . (int) $idAttribute . ':' . ($useReduc ? '1' : '0');
         $legacy = (int) $id . ':' . ($usetax ? '1' : '0') . ':' . (int) $idAttribute;
         if (array_key_exists($key, self::$prices)) {
@@ -582,6 +586,14 @@ class Cookie
 {
     public static $saved = '';
     public $hardal_browser;
+    public $hardal_refresh;
+    public static $expires;
+    public static $writes = 0;
+
+    public function setExpire($expires)
+    {
+        self::$expires = $expires;
+    }
 
     public function __construct($name)
     {
@@ -590,12 +602,14 @@ class Cookie
 
     public function write()
     {
+        ++self::$writes;
         self::$saved = $this->hardal_browser;
     }
 }
 
 class HardalTestCookie
 {
+    public $hardal_session;
     public $hardalanalytics_purchases = '';
     public $writes = 0;
 

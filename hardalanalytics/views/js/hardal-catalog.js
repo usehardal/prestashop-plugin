@@ -59,7 +59,8 @@
     var viewRevision = 0;
     var resolved;
     var lastQuick;
-    var lastWish;
+    var wishes = new Set();
+    var WISH_WINDOW_MS = 1000;
 
     function view(parsed) {
       if (!parsed.idProduct || !config.snapshotUrl) return;
@@ -140,9 +141,9 @@
       var found = productIds(event.product || event.reason || event);
       if (!found) return;
       var key = found.id + ':' + found.attr;
-      if (lastWish === key) return;
-      lastWish = key;
-      Promise.resolve().then(function () { lastWish = null; });
+      if (wishes.has(key)) return;
+      wishes.add(key);
+      win.setTimeout(function () { wishes.delete(key); }, WISH_WINDOW_MS);
       start({ name: 'add_to_wishlist', line: { idProduct: found.id, idProductAttribute: found.attr, quantity: 1 } });
     }
 

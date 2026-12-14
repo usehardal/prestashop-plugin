@@ -35,12 +35,28 @@ trait HardalDelivery
             return $tables !== false;
         }
 
-        return $db->execute("INSERT IGNORE INTO `" . _DB_PREFIX_ . "hardal_delivery`
-            (event_id, destination, owner_id, kind, object_id, expires)
-            SELECT SHA2(CONCAT(destination, ':refund:', id_order_slip), 256), destination,
-                SHA2(CONCAT(id_shop, ':customer:', id_customer), 256), 'refund', id_order_slip,
-                UNIX_TIMESTAMP() + 7776000 FROM " . $old)
-            && $db->execute('DROP TABLE ' . $old);
+        $offset = 0;
+        $batch = 500;
+        do {
+            $rows = $db->executeS("SELECT id_shop, id_customer, id_order_slip, destination FROM $old
+                ORDER BY id_order_slip, destination LIMIT $offset, $batch", true, false);
+            if ($rows === false) {
+                return false;
+            }
+            foreach ($rows as $row) {
+                $shop = (int) $row['id_shop'];
+                $canonical = $this->refundDestination($shop, $legacy);
+                $destination = $canonical && $row['destination'] === $legacy ? $canonical : $row['destination'];
+                $owner = hash('sha256', $shop . ':customer:' . (int) $row['id_customer']);
+                $slip = (int) $row['id_order_slip'];
+                if (!$this->insertDelivery($destination, $owner, 'refund', $slip, 0, $slip, false)) {
+                    return false;
+                }
+            }
+            $offset += $batch;
+        } while (count($rows) === $batch);
+
+        return $db->execute('DROP TABLE ' . $old);
     }
 
     private function destination()
@@ -63,8 +79,13 @@ trait HardalDelivery
             $this->guestCookie = new Cookie('hardal_guest_' . $shop, '', time() + 86400, null, false, true);
         }
         $cookie = $this->guestCookie;
-        if ($create && empty($cookie->hardal_browser)) {
-            $cookie->hardal_browser = bin2hex(random_bytes(16));
+        if ($create) {
+            if (empty($cookie->hardal_browser)) {
+                $cookie->hardal_browser = bin2hex(random_bytes(16));
+            }
+            $cookie->setExpire(time() + 86400);
+            // Cookie::write only persists modified content.
+            $cookie->hardal_refresh = (int) ($cookie->hardal_refresh ?? 0) + 1;
             $cookie->write();
         }
 
@@ -83,13 +104,17 @@ trait HardalDelivery
         }
     }
 
-    private function insertDelivery($destination, $owner, $kind, $object, $attribute, $identity)
+    private function insertDelivery($destination, $owner, $kind, $object, $attribute, $identity, $cleanup = true)
     {
         $ttl = $kind === 'refund' ? 7776000 : ($kind === 'purchase' ? 86400 : 1800);
         $id = hash('sha256', $destination . ':' . $kind . ':' . ($identity ?? bin2hex(random_bytes(16))));
         $db = Db::getInstance();
-        $db->execute('DELETE FROM `' . _DB_PREFIX_ . 'hardal_delivery` WHERE expires <= ' . time() . ' LIMIT 100');
-        $db->insert('hardal_delivery', [
+        if ($cleanup) {
+            $db->execute('DELETE FROM `' . _DB_PREFIX_ . 'hardal_delivery` WHERE expires <= ' . time()
+                . " AND NOT (kind = 'purchase' AND done = 1) LIMIT 100");
+        }
+
+        return $db->insert('hardal_delivery', [
             'event_id' => $id, 'destination' => $destination, 'owner_id' => $owner, 'kind' => $kind,
             'object_id' => (int) $object, 'attribute_id' => (int) $attribute, 'expires' => time() + $ttl,
         ], false, true, Db::INSERT_IGNORE);

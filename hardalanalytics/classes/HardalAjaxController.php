@@ -37,7 +37,16 @@ abstract class HardalAjaxController extends ModuleFrontController
                 $token = hash('sha256', 'hardalanalytics:' . $scope . ':' . Tools::getToken(false));
                 if ($this->allowsBootstrap() && ($_POST['bootstrap'] ?? '') === '1'
                     && ($_POST['scope_id'] ?? '') === $scope) {
-                    $result = ['ok' => true, 'token' => $token];
+                    $cookie = $this->context->cookie;
+                    if (empty($cookie->hardal_session)) {
+                        $cookie->hardal_session = bin2hex(random_bytes(16));
+                        $cookie->write();
+                    }
+                    $owner = implode(':', [
+                        $scope, $cookie->hardal_session, $cookie->session_id ?? '', $cookie->id_guest ?? '',
+                        $this->context->customer->id ?? 0, (int) $this->context->customer->isLogged(),
+                    ]);
+                    $result = ['ok' => true, 'token' => $token, 'owner' => hash_hmac('sha256', $owner, Tools::getToken(false))];
                 } elseif (hash_equals($token, $_SERVER['HTTP_X_HARDAL_TOKEN'] ?? '')) {
                     $result = $this->responseBody();
                 } elseif (!empty($_SERVER['HTTP_X_HARDAL_TOKEN'])) {

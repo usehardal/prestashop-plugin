@@ -33,14 +33,16 @@ trait HardalRefunds
         }
     }
 
-    private function refundDestination($idShop)
+    private function refundDestination($idShop, &$legacy = null)
     {
         $group = (int) Shop::getGroupFromShop($idShop, true);
-        $ready = $this->validator->ready([
+        $settings = [
             'tracking_domain' => Configuration::get(self::KEY_DOMAIN, null, $group, $idShop),
             'tenant_id' => Configuration::get(self::KEY_TENANT, null, $group, $idShop),
             'source_id' => Configuration::get(self::KEY_SOURCE, null, $group, $idShop),
-        ]);
+        ];
+        $legacy = hash('sha256', trim((string) $settings['tenant_id']) . ':' . trim((string) $settings['source_id']));
+        $ready = $this->validator->ready($settings);
 
         return $ready['ok'] ? hash('sha256', $ready['settings']['tenant_id'] . ':' . $ready['settings']['source_id']) : null;
     }

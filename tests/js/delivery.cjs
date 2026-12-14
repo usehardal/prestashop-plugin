@@ -1,3 +1,4 @@
+const browser = require('./browser.cjs');
 module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPayload }) {
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const shared = fakeWindow();
@@ -80,8 +81,9 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   check(identities === 1 && old.hrd.state === 'denied', 'frozen literal grant cannot authorize identity on restore');
 
   const busy = page();
-  const api = hardal.createBrowserApi(busy, { http: () => new Promise(() => {}) });
+  const api = browser(hardal, busy, { http: () => new Promise(() => {}) });
   api.boot({ ...config, page: 'order' });
+  await settle();
   for (let i = 0; i < 120; i++) api.queue.enqueue('view_item', { i });
   busy.emit('pagehide');
   const saved = JSON.parse(shared.sessionStorage.getItem('hardalanalytics:pending:shop'));

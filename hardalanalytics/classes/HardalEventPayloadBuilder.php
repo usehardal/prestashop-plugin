@@ -123,9 +123,9 @@ class HardalEventPayloadBuilder
      *
      * @return array<string, mixed>|null
      */
-    public function beginCheckout($currency, array $rows, $coupon = null, $discount = 0, $productsTotal = null)
+    public function beginCheckout($currency, array $rows, $coupon = null, $discount = 0, $productsTotal = null, array $rules = [])
     {
-        return $this->basket($currency, $rows, ['coupon' => $coupon, 'discount' => $discount, 'products' => $productsTotal]);
+        return $this->basket($currency, $rows, ['coupon' => $coupon, 'discount' => $discount, 'products' => $productsTotal, 'rules' => $rules]);
     }
 
     /**
@@ -249,13 +249,16 @@ class HardalEventPayloadBuilder
                 $rows[$index]['total_price_tax_excl'] = $this->money($sum) - $prior;
             }
         }
-        $items = $this->items($rows, false, null);
+        $discount = $this->money($extra['discount'] ?? 0);
+        $items = $discount > 0 && !empty($extra['rules'])
+            ? $this->discountedLines($rows, $extra['rules'], $discount)
+            : $this->items($rows, false, null);
         if ($currency === '' || $items === []) {
             return null;
         }
 
-        if (!empty($extra['discount']) && $extra['discount'] > 0) {
-            $items = $this->allocateDiscount($items, $extra['discount']);
+        if ($discount > 0) {
+            $items = $this->allocateDiscount($items, $discount);
         }
         $payload = $this->commerce($currency, $items);
         $coupon = $this->coupon(isset($extra['coupon']) ? $extra['coupon'] : null);
@@ -379,6 +382,59 @@ class HardalEventPayloadBuilder
         }
 
         return ['transaction_id' => trim((string) $reference), 'currency' => $iso, 'value' => $value];
+    }
+
+    private function discountedLines(array $rows, array $rules, &$remaining)
+    {
+        $lines = [];
+        foreach ($rows as $index => $row) {
+            $lines[$index] = $this->items([$row], false, null);
+        }
+        foreach ($rules as $rule) {
+            $gift = (int) ($rule['gift_product'] ?? 0);
+            $target = (int) ($rule['reduction_product'] ?? 0);
+            $amount = min($remaining, $this->money($rule['value_tax_exc'] ?? $rule['value_tax_excl'] ?? 0));
+            // Combined rules do not expose a separate merchandise amount.
+            if ($amount <= 0 || !empty($rule['free_shipping']) || (!$gift && $target <= 0)
+                || ($gift && ($target || (float) ($rule['reduction_amount'] ?? 0) > 0 || (float) ($rule['reduction_percent'] ?? 0) > 0))) {
+                continue;
+            }
+            $eligible = [];
+            $gross = 0;
+            foreach ($rows as $index => $row) {
+                if ((int) ($row['id_product'] ?? 0) !== ($gift ?: $target)
+                    || ($gift && $this->catalog->attributeId($row) !== (int) ($rule['gift_product_attribute'] ?? 0))) {
+                    continue;
+                }
+                foreach ($lines[$index] as $key => $item) {
+                    if ($gift && $item['price'] <= 0) {
+                        continue;
+                    }
+                    if ($gift) {
+                        $item['quantity'] = 1;
+                        if (--$lines[$index][$key]['quantity'] === 0) {
+                            unset($lines[$index][$key]);
+                        }
+                    }
+                    $gross += $item['price'] * $item['quantity'];
+                    $item['line'] = $index;
+                    $eligible[] = $item;
+                    if ($gift) {
+                        break 2;
+                    }
+                }
+                $lines[$index] = [];
+            }
+            $amount = min($amount, $this->money($gross));
+            foreach (array_reverse($this->allocateDiscount($eligible, $amount)) as $item) {
+                $index = $item['line'];
+                unset($item['line']);
+                array_unshift($lines[$index], $item);
+            }
+            $remaining = $this->money($remaining - $amount);
+        }
+
+        return array_merge([], ...array_values($lines));
     }
 
     // Allocate basket reductions in minor units. Split a line at most once

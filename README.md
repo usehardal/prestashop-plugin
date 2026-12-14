@@ -49,7 +49,7 @@ Commerce and account events wait for the tracker. The module applies pending ana
 | `remove_from_cart` | Successful `updateCart` deletions and decrements. |
 | `view_cart` | Cart page. |
 | `begin_checkout` | Checkout link activation or direct arrival on the order page. Includes `coupon` when a cart rule has a code. |
-| `add_shipping_info` | The carrier changes or the delivery step is submitted (`updatedDeliveryForm` and the delivery option). `shipping_tier` is the carrier label. |
+| `add_shipping_info` | The carrier changes or the delivery step is submitted (`updatedDeliveryForm` and the delivery option). `shipping_tier` is the carrier name. The delivery option ID suppresses repeated signals. |
 | `add_payment_info` | A payment option is selected (`payment-option` / `termsUpdated`). `payment_type` is the option label. |
 | `purchase` | Order confirmation, once per order. |
 | `refund` | A credit slip records the shop, customer, slip ID and a hash of the destination in the module table. On the next signed-in storefront visit, the module claims up to ten pending slips and sends the original transaction reference, order currency and tax-excluded merchandise refund. Guest refunds, shipping-only credits and customers who never return are outside this browser flow. |
@@ -62,7 +62,7 @@ Commerce and account events wait for the tracker. The module applies pending ana
 
 | Field | Source |
 | --- | --- |
-| `item_id` | Reference / SKU when it is non-empty, otherwise the combination id, otherwise the product id |
+| `item_id` | Reference / SKU when it is non-empty, otherwise `combination:<id>` for a combination or the numeric product ID for a simple product |
 | `item_name` | Product name |
 | `item_brand` | Manufacturer |
 | `item_category` | Default category |
@@ -81,17 +81,21 @@ Commerce and account events wait for the tracker. The module applies pending ana
 
 The confirmation hook checks the cart, key, shop and signed-in customer and saves the order ID before the browser starts. The order key stays out of module storage and AJAX requests. Guest recovery uses a random handle in a separate secure PrestaShop cookie for 24 hours. Shop, tenant and source scope both the server and browser purchase guards.
 
-Only on order confirmation, the module uses `history.replaceState` before loading the tracker to remove `key`, `id_cart`, `secure_key`, `token` and other sensitive query fields. This keeps them out of tracker URLs and the next page’s referrer. Reloading the cleaned URL triggers PrestaShop’s normal redirect for a confirmation without a key. The server has already recorded the purchase for delivery, and the purchase guards prevent duplicate tracking. If the browser blocks the URL change, the module skips tracker loading on that page and can recover the purchase on a later visit.
+On order confirmation, the module preserves form actions that submit to the current URL, then uses `history.replaceState` before loading the tracker to remove `key`, `id_cart`, `secure_key`, `token` and other sensitive query fields. This keeps them out of tracker URLs and the next page’s referrer. Reloading the cleaned URL triggers PrestaShop’s normal redirect for a confirmation without a key. The server has already recorded the purchase for delivery, and the purchase guards prevent duplicate tracking. If the browser blocks the URL change, the module skips tracker loading on that page and can recover the purchase on a later visit.
 
 ## Delivery and caching
 
-Cacheable HTML carries public configuration and catalog IDs. Prices, cart contents, order data and identity come from private, no-store POST requests. The same-origin bootstrap returns a shop and destination-scoped token. See [local Postman examples](postman/prestashop.postman_collection.json). Keep the three module routes out of shared caches. Keep full-page caches separate by shop, page and language.
+Cacheable HTML carries public configuration and catalog IDs. Prices, cart contents, order data and identity come from private, no-store POST requests. The same-origin bootstrap returns a shop and destination-scoped token and an opaque owner fingerprint. A random value in the PrestaShop session cookie distinguishes sessions. Tab replay requires a matching fingerprint on the next bootstrap. See [local Postman examples](postman/prestashop.postman_collection.json). Keep the three module routes out of shared caches. Keep full-page caches separate by shop, page and language.
 
-The private `authevent` endpoint claims up to ten records with 60-second leases. The browser acknowledges the event ID and receipt after tracker acceptance. Navigation can transfer a receipt and renew the lease. An abandoned lease becomes available again on a later visit. Account and wishlist records expire after 30 minutes, purchases after 24 hours and refunds after 90 days. The module removes expired rows in batches on new writes. Tracker acceptance means local queuing. A downstream network failure can still prevent ingestion.
+The module skips tracker loading when a non-confirmation URL or the document referrer contains credentials such as a password reset token, secure key or cart ID. The shop retains the original URL on these pages.
 
-The tracker flushes accepted events on page exit. The module retries a late tracker every two seconds after the initial fast polling period. Up to 100 unsent events or unresolved actions transfer through tab storage for five minutes on navigation. Denied storage falls back to memory. Navigation is never delayed. A browser closing before handoff, blocked storage or simultaneous tabs can still affect delivery.
+**Known search privacy limitation.** Filtering email-like terms from the explicit `search` event does not remove them from the tracker's automatic `page_view`. The tracker can collect the search URL, page title and subsequent referrer even when analytics consent is denied.
 
-Prices use the active currency precision. Cart-wide merchandise reductions are allocated proportionally in minor units. A line can split across two unit prices when the reduction is indivisible. Free shipping affects shipping separately. Lists use at most 48 distinct product and combination pairs per snapshot.
+The private `authevent` endpoint claims up to ten records with 60-second leases. The browser acknowledges the event ID and receipt after tracker acceptance. Navigation can transfer a receipt and renew the lease. A late tracker triggers a fresh claim when the lease expires. An abandoned lease becomes available again on a later visit. Account and wishlist records expire after 30 minutes, unacknowledged purchases after 24 hours and refunds after 90 days. Acknowledged purchases retain a destination-scoped transaction record until uninstall. The module removes expired rows in batches on new writes. Tracker acceptance means local queuing. A downstream network failure can still prevent ingestion.
+
+The tracker flushes accepted events on page exit. The module retries a late tracker every two seconds after the initial fast polling period. Up to 100 unsent events or unresolved actions transfer through tab storage for five minutes on navigation. In-flight tracker calls stay on the sending page. Checkout actions can transfer the last private snapshot from that page while a fresh request is pending. Without a snapshot, a shipping or payment action may be lost on navigation. Denied storage falls back to memory. Navigation is never delayed. A browser closing before handoff, blocked storage or simultaneous tabs can still affect delivery.
+
+Prices use the active currency precision. When the rule exposes a specific product or gift and its tax-excluded amount, the module discounts eligible items first. Cart-wide reductions and rules with insufficient detail, including combined rules and historical orders without product targets, are allocated proportionally in minor units. A line can split across two unit prices when the reduction is indivisible. Free shipping affects shipping separately. Lists use at most 48 distinct product and combination pairs per snapshot.
 
 ## Consent
 
@@ -142,7 +146,7 @@ If the theme already contains a Hardal `<script src=".../tracker.js">` tag, remo
 bash scripts/verify.sh
 ```
 
-That runs `php -l` on every PHP file, `php tests/run.php`, `node tests/js/events.test.js`, `node tests/js/branch-name.test.mjs`, and `scripts/build-zip.sh`. The zip’s top folder is `hardalanalytics/`, with `index.php` guards and `LICENSE`, ready for Module Manager.
+That runs `php -l` on every PHP file, `php tests/run.php`, browser boot with rendered PHP fixtures, `node tests/js/events.test.js`, `node tests/js/branch-name.test.mjs`, and `scripts/build-zip.sh`. The zip’s top folder is `hardalanalytics/`, with `index.php` guards and `LICENSE`, ready for Module Manager.
 
 GitHub Actions runs the same script as the `validate` workflow, job `checks`, on pull requests and on pushes to `main`.
 

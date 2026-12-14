@@ -21,7 +21,8 @@ trait HardalProducts
         $rows = [];
         $productKeys = [];
         foreach ($this->parseProductPairs($encodedPairs) as $pair) {
-            $row = $this->productRow($pair[0], $pair[1], 1);
+            $attribute = $this->resolveAttribute($pair[0], $pair[1], '');
+            $row = $this->productRow($pair[0], $attribute, 1);
             if ($row !== null) {
                 $rows[] = $row;
                 $productKeys[] = $pair[0] . ':' . $pair[1];
@@ -91,6 +92,7 @@ trait HardalProducts
             return null;
         }
 
+        $cartId = $this->currentCart()->id ?? null;
         $price = Product::getPriceStatic(
             $idProduct,
             false,
@@ -99,7 +101,10 @@ trait HardalProducts
             null,
             false,
             true,
-            $quantity
+            $quantity,
+            false,
+            null,
+            $cartId
         );
         if (!is_numeric($price)) {
             return null;
@@ -113,7 +118,10 @@ trait HardalProducts
             null,
             false,
             false,
-            1
+            1,
+            false,
+            null,
+            $cartId
         );
         $category = $this->categoryName($product);
         $brand = $this->brandName($product);

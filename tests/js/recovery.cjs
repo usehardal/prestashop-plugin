@@ -1,3 +1,4 @@
+const browser = require('./browser.cjs');
 module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPayload }) {
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const shared = fakeWindow();
@@ -23,13 +24,14 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   for (const settings of [{ page: 'product', productId: 3 },
     { page: 'category', list: { products: ['4-5'], item_list_id: 'tops', item_list_name: 'Tops' } }]) {
     const old = page();
-    hardal.createBrowserApi(old, { http: () => new Promise(() => {}) }).boot({ ...config, ...settings });
+    browser(hardal, old, { http: () => new Promise(() => {}) }).boot({ ...config, ...settings });
+    await settle();
     old.emit('pagehide');
     const next = page();
     next.hrd = hrd;
     let request;
-    hardal.createBrowserApi(next, { http: async url => {
-      request = url;
+    browser(hardal, next, { http: async url => {
+      if (url !== '/snap') request = url;
       return { ok: true, payload: viewPayload };
     } }).boot(config);
     await settle();
@@ -62,7 +64,7 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   const old = page();
   const purchase = { id: 'purchase1', receipt: 'lease1', name: 'purchase', ttl: 58,
     payload: { ...viewPayload, transaction_id: 'ORDER' } };
-  hardal.createBrowserApi(old, { http: async () => ({ ok: true, events: [purchase] }) })
+  browser(hardal, old, { http: async () => ({ ok: true, events: [purchase] }) })
     .boot({ ...delivery, page: 'order-confirmation' });
   await settle();
   old.emit('pagehide');
@@ -72,7 +74,7 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   const next = page();
   next.hrd = hrd;
   const receipts = [];
-  hardal.createBrowserApi(next, { http: async (url, data) => {
+  browser(hardal, next, { http: async (url, data) => {
     if (data.received) receipts.push(data.receipt);
     if (data.resume === 'lease1') return { ok: true, events: [{ ...purchase, receipt: 'lease2' }] };
     return { ok: true, events: [] };
@@ -83,16 +85,17 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
 
   const win = page();
   const line = (custom, quantity) => ({ id_product: '3', id_product_attribute: '7', id_customization: custom, quantity });
-  win.prestashop.cart = { products: [line(1, 8), line(2, 2)] };
+  win.prestashop.cart = { products: [line(1, 8), line(2, 99)] };
   const requests = [];
   win.hrd = hrd;
   let tokens = 0;
+  let quantities = 0;
   let reject = true;
   win.fetch = async (url, request) => {
     let body = { ok: true };
     if (request.body.get('bootstrap')) body.token = 't' + (++tokens);
     else if (reject) { body = { error: 'token', ok: false }; reject = false; }
-    else if (request.body.get('scope') === 'quantities') body.products = [line(1, 8), line(2, 6)];
+    else if (request.body.get('scope') === 'quantities') body.products = [line(1, 8), line(2, ++quantities === 1 ? 2 : 6)];
     else if (url.includes('?')) {
       requests.push(new URL(url, 'https://shop.example').searchParams);
       body.payload = viewPayload;
@@ -107,6 +110,7 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   await settle();
   check(requests[0].get('id_customization') === '2' && requests[0].get('quantity') === '1'
     && events.at(-1) === 'remove_from_cart', 'Classic response identifies customized decrement');
+  check(win.prestashop.cart.products[1].quantity === 99, 'private baseline does not mutate cached cart');
   win.emit('pagehide');
   win.emit('pageshow');
   win.bus.updateCart({ resp: { success: true, id_product: 3, id_product_attribute: 7, id_customization: 2, quantity: 7 } });
@@ -123,7 +127,7 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   checkout.hrd = hrd;
   let count = 0;
   checkout.document.querySelector = () => ({ labels: [{ textContent: 'Card' }] });
-  hardal.createBrowserApi(checkout, { http: async () => ({ ok: ++count > 1, payload: viewPayload }) }).boot(config);
+  hardal.createBrowserApi(checkout, { http: async (url, data) => data.scope === 'quantities' ? { ok: true, products: [] } : ({ ok: ++count > 1, payload: viewPayload }) }).boot(config);
   checkout.bus.termsUpdated();
   await settle();
   checkout.bus.termsUpdated();
@@ -144,7 +148,8 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   const carrier = page();
   carrier.hrd = hrd;
   carrier.document.querySelector = () => ({ labels: [{ textContent: 'Express' }] });
-  hardal.createBrowserApi(carrier, { http: async () => {
+  hardal.createBrowserApi(carrier, { http: async (url, data) => {
+    if (data.scope === 'quantities') return { ok: true, products: [] };
     if (!shippingAttempts++) throw new Error('offline');
     return { ok: true, payload: viewPayload };
   } }).boot(config);

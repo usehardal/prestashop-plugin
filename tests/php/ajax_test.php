@@ -1,41 +1,26 @@
 <?php
 
-class ModuleFrontController
-{
-    public $module;
-    public $context;
-}
-
-foreach (['authevent', 'identity', 'snapshot'] as $controller) {
-    require_once dirname(__DIR__, 2) . '/hardalanalytics/controllers/front/' . $controller . '.php';
-}
-
-function hardalRequest($module, $name, $params)
-{
-    $class = 'Hardalanalytics' . $name . 'ModuleFrontController';
-    $controller = new $class();
-    $controller->module = $module;
-    $controller->context = $module->context;
-    $_POST = Tools::$values = $params;
-    ob_start();
-    $controller->displayAjax();
-
-    return json_decode(ob_get_clean(), true);
-}
-
 $module = configuredModule();
 $module->context->customer->id = 7;
 $module->context->customer->logged = true;
 $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+$_SERVER['HTTP_SEC_FETCH_SITE'] = 'same-origin';
 $_SERVER['REQUEST_METHOD'] = 'GET';
-check_eq(hardalRequest($module, 'Authevent', ['bootstrap' => '1']), ['ok' => false], 'GET cannot bootstrap');
+check_eq(hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()]), ['ok' => false], 'GET cannot bootstrap');
 $_SERVER['REQUEST_METHOD'] = 'POST';
 $_SERVER['HTTP_SEC_FETCH_SITE'] = 'cross-site';
-check_eq(hardalRequest($module, 'Authevent', ['bootstrap' => '1']), ['ok' => false], 'foreign origin cannot bootstrap');
+check_eq(hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()]), ['ok' => false], 'foreign origin cannot bootstrap');
 $_SERVER['HTTP_SEC_FETCH_SITE'] = 'same-origin';
 check_eq(hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => 'old']), ['ok' => false], 'stale cached tenant cannot bootstrap');
 $bootstrap = hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()]);
 check(!empty($bootstrap['token']), 'private token bootstrap');
+$params = ['bootstrap' => '1', 'scope_id' => $module->trackingScope()];
+check(strlen($bootstrap['owner']) === 64 && hardalRequest($module, 'Authevent', $params)['owner'] === $bootstrap['owner'], 'stable opaque owner');
+$module->context->customer->id = 8;
+check(hardalRequest($module, 'Authevent', $params)['owner'] !== $bootstrap['owner'], 'owner rotates on customer change');
+$module->context->customer->id = 7;
+$module->context->cookie = new HardalTestCookie();
+check(hardalRequest($module, 'Authevent', $params)['owner'] !== $bootstrap['owner'], 'owner rotates on session change');
 check_eq(hardalRequest($module, 'Identity', ['consent' => 'granted']), ['ok' => false], 'identity requires token');
 $_SERVER['HTTP_X_HARDAL_TOKEN'] = $bootstrap['token'];
 check_eq(hardalRequest($module, 'Identity', []), ['ok' => false], 'identity requires consent signal');
@@ -50,6 +35,16 @@ Product::$prices['3:0:7'] = 9.50;
 $body = hardalRequest($module, 'Snapshot', ['id_product' => '3', 'quantity' => '1', 'attributes' => '8']);
 check_eq($body['payload']['value'], 9.50, 'attribute groups price the selected combination');
 check_eq($body['payload']['items'][0]['item_variant'], 'Color: Red', 'group snapshot includes variant');
+Product::$defaults[3] = 7;
+$list = hardalRequest($module, 'Snapshot', [
+    'scope' => 'list', 'products' => '3-0', 'item_list_id' => 'tops', 'item_list_name' => 'Tops',
+]);
+check_eq($list['productKeys'], ['3:0'], 'listing preserves original DOM key');
+check_eq($list['payload']['items'][0]['item_id'], 'RED', 'listing uses default combination SKU');
+check_eq($list['payload']['items'][0]['item_variant'], 'Color: Red', 'listing uses default variant');
+Product::$priceCarts = [];
+hardalRequest($module, 'Snapshot', ['id_product' => '3', 'quantity' => '1', 'price_quantity' => '3']);
+check_eq(array_slice(Product::$priceCarts, -2), [1, 1], 'both cart prices use the current cart ID');
 $module->hookActionWishlistAddProduct(['customerId' => 7, 'idProduct' => 3, 'idProductAttribute' => 7]);
 $wish = hardalRequest($module, 'Authevent', [])['events'][0];
 check_eq($wish['name'], 'add_to_wishlist', 'wishlist hook queues confirmed addition');
@@ -91,7 +86,11 @@ $module = configuredModule();
 $order = new Order(1);
 Tools::$values = ['key' => 'fixture', 'id_cart' => 13];
 $module->hookDisplayOrderConfirmation(['order' => $order]);
+$handle = Cookie::$saved;
+Cookie::$expires = 1;
+$writes = Cookie::$writes;
 $module->hookDisplayOrderConfirmation(['order' => $order]);
+check(Cookie::$writes > $writes && Cookie::$expires >= time() + 86390 && $handle === Cookie::$saved, 'guest handle persists with renewed expiry');
 $module->context->cookie = new HardalTestCookie();
 $module = new Hardalanalytics();
 $purchase = hardalRequest($module, 'Authevent', [])['events'];
@@ -99,8 +98,14 @@ check(count($purchase) === 1 && $purchase[0]['name'] === 'purchase', 'confirmati
 $ack = ['received' => '1', 'id' => $purchase[0]['id'], 'receipt' => $purchase[0]['receipt']];
 check(hardalRequest($module, 'Authevent', $ack)['ok'], 'purchase acknowledged off confirmation');
 check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'receipt updates server history after guest logout');
+$db->rows[$purchase[0]['id']]['expires'] = time() - 1;
+$module->context->cookie = new HardalTestCookie();
+Cookie::$saved = '';
+$_SESSION = [];
+$module = new Hardalanalytics();
 Tools::$values = ['key' => 'fixture', 'id_cart' => 13];
 $module->hookDisplayOrderConfirmation(['order' => $order]);
+check(!empty($db->rows[$purchase[0]['id']]['done']), 'expired purchase acknowledgement survives cleanup in a new browser');
 check_eq($module->claimDeliveries()['events'], [], 'same source suppresses claimed purchase');
 Configuration::updateValue(Hardalanalytics::KEY_SOURCE, $otherSource);
 $module->hookDisplayOrderConfirmation(['order' => $order]);

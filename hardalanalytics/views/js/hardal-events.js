@@ -27,16 +27,26 @@
     if (win.addEventListener) win.addEventListener('pageshow', function (event) {
       if (event.persisted) token = null;
     }, true);
-    return function request(url, data, retried) {
+    function bootstrap() {
       if (!token) {
-        token = post(config.authUrl, { bootstrap: '1', scope_id: config.scope }).then(function (body) {
+        var pending = post(config.authUrl, { bootstrap: '1', scope_id: config.scope }).then(function (body) {
           if (!body.token) throw new Error('token');
-          return body.token;
-        }).catch(function (error) { token = null; throw error; });
+          return body;
+        }).catch(function (error) {
+          if (token === pending) token = null;
+          throw error;
+        });
+        token = pending;
       }
-      var current = token;
-      return current.then(function (csrf) {
-        return post(url, data, csrf);
+      return token;
+    }
+    if (config.authUrl) request.bootstrap = bootstrap;
+    return request;
+
+    function request(url, data, retried) {
+      var current = bootstrap();
+      return current.then(function (session) {
+        return post(url, data, session.token);
       }).then(function (body) {
         if (!retried && body && body.error === 'token') {
           if (token === current) token = null;
@@ -66,6 +76,8 @@
     var early = [];
     var pages;
     var checkoutStarted = false;
+    var lastCart;
+    var cartVersion = 0;
     var labels = {};
     var pending = {};
     var bridge = identity.bridge(win, options.getHrd || function () { return win.hrd; },
@@ -73,6 +85,9 @@
     var queue = delivery.createQueue({
       getHrd: bridge.tracker, schedule: schedule, maxAttempts: options.maxAttempts,
       failed: function (event) {
+        if (event.receipt && event.ttl > 0 && event.until <= Date.now()) {
+          schedule(function () { claim(0, event.receipt); }, delivery.SLOW_MS);
+        }
         if (event.name === 'begin_checkout') checkoutStarted = false;
         if (event.extra && pending[event.name] === event.label) delete pending[event.name];
       },
@@ -115,11 +130,11 @@
             send(entry.name, entry.payload, entry);
           }
         });
-        if (body.retryAfter && attempt < 3) {
+        if (body.retryAfter && attempt < delivery.CLAIM_RETRIES) {
           schedule(function () { claim(attempt + 1); }, body.retryAfter * 1000);
         }
       }).catch(function () {
-        if (attempt < 3) schedule(function () { claim(attempt + 1, receipt); }, delivery.SLOW_MS);
+        if (attempt < delivery.CLAIM_RETRIES) schedule(function () { claim(attempt + 1, receipt); }, delivery.SLOW_MS);
       });
     }
 
@@ -170,13 +185,24 @@
           throw error;
         });
       }
+      if (lastCart && (job.extra || job.name === 'begin_checkout')) {
+        job.cartId = lastCart.cartId;
+        job.payload = checkoutPayload(lastCart.payload, job.extra);
+      }
+      var version = cartVersion;
       return http(config.snapshotUrl, { scope: 'cart' }).then(function (body) {
         if (!body || !body.ok || !cart.isTrackablePayload(body.payload)) return null;
+        if (version === cartVersion && navigation.active()) lastCart = body;
         job.cartId = body.cartId;
-        var result = cart.checkoutPayload(body.payload, job.extra);
+        var result = checkoutPayload(body.payload, job.extra);
         if (job.name === 'view_cart') delete result.coupon;
         return result;
       });
+    }
+
+    function invalidateCart() {
+      lastCart = null;
+      cartVersion++;
     }
 
     function boot(settings) {
@@ -184,22 +210,24 @@
       config = settings;
       http = options.http || browserHttp(win, config);
       pages = delivery.pageGuard(win, config);
-      identity.loadTracker(win, config, bridge);
+      if (identity.loadTracker(win, config, bridge) === false) return true;
       bridge.boot(config);
       win.addEventListener('pageshow', function (event) {
         if (event.persisted) {
+          invalidateCart();
           checkoutStarted = false;
           labels = {};
           pending = {};
         }
       });
-      navigation = delivery.navigation(win, config, queue, run, send, claim);
-      navigation.resume();
+      navigation = delivery.navigation(win, config, queue, run, send, claim, http.bootstrap);
+      navigation.resume(function () {
+        if (config.page === 'order' && !checkoutStarted) navigation.start({ name: 'begin_checkout' });
+      });
       (config.events || []).forEach(function (event) {
         if (event && event.payload && event.name !== 'purchase') send(event.name, event.payload);
       });
       early.splice(0).forEach(function (payload) { trackPurchase(payload); });
-      if (config.page === 'order' && !checkoutStarted) navigation.start({ name: 'begin_checkout' });
       if (config.page === 'cart') navigation.start({ name: 'view_cart' });
       if (config.authUrl) {
         claim(0);
@@ -208,6 +236,7 @@
         });
       }
       cart.bindCart(win, config, {
+        changed: invalidateCart,
         line: function (name, parsed) { return navigation.start({ name: name, line: parsed }); },
       }, http, bindWhenReady, schedule);
       bindStorefront();
@@ -222,16 +251,20 @@
       });
     }
 
-    function checkout(name, field, label) {
-      if (!label || pending[name] === label || (!pending[name] && labels[name] === label)) return;
-      navigation.start({ name: name, label: label, extra: { [field]: label } });
+    function checkout(name, field, label, option) {
+      var key = option || label;
+      if (!label || pending[name] === key || (!pending[name] && labels[name] === key)) return;
+      navigation.start({ name: name, label: key, extra: { [field]: label } });
     }
 
     function bindStorefront() {
       var doc = win.document;
       var select = catalog.bind(win, config, http, send, navigation.start, ready, cart);
+      function carrier(input) {
+        if (input) checkout('add_shipping_info', 'shipping_tier', labelText(doc, input, true), input.value || input.id);
+      }
       function shipping() {
-        checkout('add_shipping_info', 'shipping_tier', checkedLabel(doc, 'input[name^="delivery_option"]:checked'));
+        carrier(doc.querySelector('input[name^="delivery_option"]:checked'));
       }
       function payment() {
         checkout('add_payment_info', 'payment_type', checkedLabel(doc, 'input[name="payment-option"]:checked'));
@@ -240,18 +273,20 @@
         doc.addEventListener('click', function (event) {
           if (!event || event.defaultPrevented) return;
           var target = event.target || event.srcElement;
-          var link = target && target.closest && target.closest('a[data-link-action="proceed-to-checkout"], .checkout a, .cart-detailed-actions a');
+          var link = target && target.closest && target.closest('a[data-link-action="proceed-to-checkout"]');
           var anchor = target && target.closest && target.closest('a[href]');
           if (anchor && win.prestashop && win.prestashop.urls && win.prestashop.urls.pages
               && anchor.href === win.prestashop.urls.pages.order) link = anchor;
-          if (link && !checkoutStarted) navigation.start({ name: 'begin_checkout' });
+          if (link) Promise.resolve().then(function () {
+            if (!event.defaultPrevented && !checkoutStarted) navigation.start({ name: 'begin_checkout' });
+          });
           else select(target);
-        }, true);
+        });
         doc.addEventListener('change', function (event) {
           var input = event.target;
           if (!input || !input.getAttribute) return;
           var name = input.getAttribute('name') || '';
-          if (name.indexOf('delivery_option') === 0) checkout('add_shipping_info', 'shipping_tier', labelText(doc, input));
+          if (name.indexOf('delivery_option') === 0) carrier(input);
           if (name === 'payment-option') checkout('add_payment_info', 'payment_type', labelText(doc, input));
         });
         doc.addEventListener('submit', function (event) {
@@ -281,13 +316,38 @@
     return { boot, trackPurchase, consent: bridge.consent, bootFromPage, queue };
   }
 
-  function labelText(doc, input) {
+  function checkoutPayload(cart, extra) {
+    if (!cart || typeof cart.currency !== 'string' || typeof cart.value !== 'number' || !Array.isArray(cart.items) || !cart.items.length) {
+      return null;
+    }
+    extra = extra || {};
+    var payload = {
+      currency: cart.currency,
+      value: cart.value,
+    };
+    if (cart.coupon) {
+      payload.coupon = String(cart.coupon);
+    }
+    if (extra.shipping_tier) {
+      payload.shipping_tier = String(extra.shipping_tier);
+    }
+    if (extra.payment_type) {
+      payload.payment_type = String(extra.payment_type);
+    }
+    payload.items = cart.items;
+    return payload;
+  }
+
+  function labelText(doc, input, shipping) {
     if (!input) {
       return '';
     }
     var label = input.labels && input.labels[0];
     if (!label && /^[a-zA-Z0-9_:-]+$/.test(input.id || '') && doc && typeof doc.querySelector === 'function') {
       label = doc.querySelector('label[for="' + String(input.id).replace(/"/g, '') + '"]');
+    }
+    if (shipping && label && label.querySelector) {
+      label = label.querySelector('.carrier-name, [data-carrier-name], .delivery-option__carrier-name') || label;
     }
     var text = label && (label.textContent || label.innerText) ? (label.textContent || label.innerText) : '';
     return String(text).replace(/\s+/g, ' ').trim();
@@ -300,5 +360,5 @@
     return labelText(doc, doc.querySelector(selector));
   }
 
-  return Object.assign({ createBrowserApi }, cart, identity, delivery, catalog);
+  return Object.assign({ createBrowserApi, checkoutPayload }, cart, identity, delivery, catalog);
 }));

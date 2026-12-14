@@ -1,3 +1,4 @@
+const browser = require('./browser.cjs');
 module.exports = async function ({ hardal, check, checkDeep, fakeWindow, hatEvent, viewPayload, listingConfig }) {
   await reloadChecks({ hardal, check, checkDeep, fakeWindow, viewPayload });
   await orderChecks({ hardal, check, checkDeep, fakeWindow, viewPayload });
@@ -15,8 +16,9 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, hatEven
   const config = { ...listingConfig, list: { ...listingConfig.list, map: { '3:0': 0 } }, scope: 'shop', snapshotUrl: '/snapshot', currency: 'EUR' };
   let finish;
   const pending = new Promise(resolve => { finish = resolve; });
-  const api = hardal.createBrowserApi(win, { http: () => pending });
+  const api = browser(hardal, win, { http: (url, data) => data && data.scope === 'quantities' ? Promise.resolve({ ok: true, products: [] }) : pending });
   api.boot(config);
+  await settle();
   listeners.click({ target: { tagName: 'A', dataset: { idProduct: 3 } } });
   listeners.updateCart(hatEvent('add-to-cart', 1, 1));
   listeners.updateCart(hatEvent('add-to-cart', 1, 1));
@@ -28,7 +30,7 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, hatEven
   const next = { ready: true, scope: 'shop', page: 'order', snapshotUrl: '/snapshot' };
   const second = fakeWindow();
   Object.assign(second, { localStorage: win.localStorage, sessionStorage: win.sessionStorage, hrd: win.hrd });
-  hardal.createBrowserApi(second, { http: snapshot }).boot(next);
+  browser(hardal, second, { http: snapshot }).boot(next);
   finish({ ok: true, payload: viewPayload });
   await settle();
   restore({ persisted: true });
@@ -43,6 +45,7 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, hatEven
   productWindow.location = { hash: '#/8-size-l', search: '?group%5B1%5D=7' };
   const urls = [];
   const product = hardal.createBrowserApi(productWindow, { http: async url => {
+    if (url === '/snapshot') return { ok: true, products: [] };
     urls.push(url);
     return { ok: true, payload: viewPayload, attribute: urls.length === 1 ? 8 : 9 };
   } });
@@ -138,7 +141,7 @@ async function reloadChecks({ hardal, check, checkDeep, fakeWindow, viewPayload 
   };
   hardal.createBrowserApi(win).boot({ ...base, authUrl: '/auth' });
   await settle();
-  check(posted.length === 4 && posted.slice(2).every(r => r.keepalive && r.body.get('receipt')) && posted.every(r => r.method === 'POST' && r.mode === 'same-origin' && r.cache === 'no-store')
+  check(posted.length === 5 && posted[2].body.get('scope') === 'quantities' && posted.slice(3).every(r => r.keepalive && r.body.get('receipt')) && posted.every(r => r.method === 'POST' && r.mode === 'same-origin' && r.cache === 'no-store')
     && posted.slice(1).every(r => r.headers['X-Hardal-Token'] === 'fixture'), 'private requests share a scoped bootstrap token');
   checkDeep(log.map(([name]) => name), ['refund', 'add_to_wishlist'], 'credit slip and confirmed native wishlist reach tracker');
 }
@@ -161,7 +164,8 @@ async function themeChecks({ hardal, check, checkDeep, fakeWindow, viewPayload, 
     cart: hatEvent('add-to-cart', 1, 1).reason.cart };
   const requests = [];
   hardal.createBrowserApi(win, {
-    http: async url => {
+    http: async (url, data) => {
+      if (data && data.scope === 'quantities') return { ok: true, products: [{ id_product: 3, quantity: 1 }] };
       requests.push(url);
       if (url.includes('quantity=')) throw new Error('offline');
       return { ok: true, payload: viewPayload };
@@ -203,7 +207,10 @@ async function orderChecks({ hardal, check, checkDeep, fakeWindow, viewPayload }
   const record = { name: 'purchase', id: 'id', receipt: 'opaque', ttl: 58,
     payload: { ...viewPayload, transaction_id: 'ORDER' } };
   const http = async (url, params) => {
-    if (params.received === '1') ack.push(params.receipt);
+    if (params.received === '1') {
+      ack.push(params.receipt);
+      return { ok: ack.length > 1 };
+    }
     return { ok: true, events: [record] };
   };
   hardal.createBrowserApi(win, { http }).boot(config);
@@ -213,10 +220,15 @@ async function orderChecks({ hardal, check, checkDeep, fakeWindow, viewPayload }
   win._flush();
   await settle();
   checkDeep(ack, ['opaque'], 'acknowledgement is bound to the delivered receipt');
+  win._flush();
+  await settle();
+  win._flush();
+  await settle();
+  checkDeep(ack, ['opaque', 'opaque'], 'lost acknowledgement retries once through success');
+  checkDeep(tracked, ['purchase'], 'ack retry does not resubmit');
   hardal.createBrowserApi(win, { http }).boot(config);
   await settle();
   checkDeep(tracked, ['purchase'], 'private purchase refresh is suppressed');
-  checkDeep(ack, ['opaque', 'opaque'], 'lost acknowledgement retries without a second purchase');
   hardal.createBrowserApi(win, { http }).boot({ ...config, scope: 'B' });
   await settle();
   checkDeep(tracked, ['purchase', 'purchase'], 'purchase guard is isolated by shop and source');
@@ -226,7 +238,7 @@ async function orderChecks({ hardal, check, checkDeep, fakeWindow, viewPayload }
   win.prestashop = { on(name, fn) { bus[name] = fn; } };
   let id = 1;
   win.document.querySelectorAll = () => [{ dataset: { idProduct: id } }];
-  hardal.createBrowserApi(win, { http: () => new Promise(resolve => results.push(resolve)) })
+  hardal.createBrowserApi(win, { http: url => url === '/snapshot' ? Promise.resolve({ ok: true, products: [] }) : new Promise(resolve => results.push(resolve)) })
     .boot({ ready: true, list: {}, snapshotUrl: '/snapshot' });
   id = 2;
   bus.updateProductList();

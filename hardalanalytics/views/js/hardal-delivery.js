@@ -4,6 +4,7 @@
 }(function () {
   var LIMIT = 100;
   var FAST_ATTEMPTS = 200;
+  var CLAIM_RETRIES = 3;
   var FAST_MS = 50;
   var SLOW_MS = 2000;
   var REPLAY_MS = 5 * 60 * 1000;
@@ -146,14 +147,16 @@
         return true;
       },
       pending: function () { return items.slice(); },
-      drain: function () { return items.splice(0); },
+      drain: function () { items = items.filter(function (entry) { return entry.inFlight; }); },
     };
   }
 
-  function navigation(win, config, queue, run, send, reclaim) {
+  function navigation(win, config, queue, run, send, reclaim, bootstrap) {
     var key = 'hardalanalytics:pending:' + config.scope;
     var jobs = queue.jobs;
     var hidden = false;
+    var owner;
+    var generation = 0;
     function start(job) {
       if (hidden || !queue.reserve(job)) return;
       if (!job.until) job.until = Date.now() + REPLAY_MS;
@@ -174,19 +177,37 @@
       }
       attempt();
     }
-    function resume() {
+    function resume(ready, attempt) {
+      attempt = attempt || 0;
       hidden = false;
+      var current = ++generation;
+      function complete(session) {
+        if (hidden || current !== generation) return;
+        restore(session && session.owner);
+        if (ready) ready();
+      }
+      if (!bootstrap) return complete();
+      bootstrap().then(complete, function () {
+        if (attempt >= CLAIM_RETRIES) return;
+        win.setTimeout(function () {
+          if (!hidden && current === generation) resume(ready, attempt + 1);
+        }, SLOW_MS);
+      });
+    }
+    function restore(fingerprint) {
+      owner = typeof fingerprint === 'string' ? fingerprint : '';
       queue.pump();
       var raw = storage(win, 'sessionStorage', key);
       if (!raw || !storage(win, 'sessionStorage', key, '')) return;
       try {
         var saved = JSON.parse(raw);
-        if (!(saved.until > Date.now()) || !Array.isArray(saved.entries)) return;
+        if (!owner || owner !== saved.owner || !(saved.until > Date.now()) || !Array.isArray(saved.entries)) return;
         saved.entries.slice(0, LIMIT).forEach(function (entry) {
           if (entry.until <= Date.now()) return;
           if (entry.receipt) reclaim(0, entry.receipt);
           else if (entry.payload) send(entry.name, entry.payload, entry);
-          else start(entry);
+          // Without an original snapshot only checkout arrival can establish the cart.
+          else if (!entry.extra && (entry.name !== 'begin_checkout' || config.page === 'order')) start(entry);
         });
       } catch (error) {
         // Ignore a damaged tab cache.
@@ -195,16 +216,18 @@
     if (win.addEventListener) {
       win.addEventListener('pagehide', function () {
         hidden = true;
+        generation++;
         var entries = queue.pending().concat(Array.from(jobs)).filter(function (entry) {
-          return !entry.current || entry.current();
+          return !entry.inFlight && (entry.payload || !entry.current || entry.current());
         }).map(function (entry) {
           return entry.receipt ? { receipt: entry.receipt } : entry;
         });
         if (storage(win, 'sessionStorage', key, JSON.stringify({
-          until: Date.now() + REPLAY_MS, entries: entries,
+          owner: owner, until: Date.now() + REPLAY_MS, entries: owner ? entries : [],
         }))) {
           queue.drain();
           jobs.clear();
+          owner = null;
         }
       });
       win.addEventListener('pageshow', function (event) {
@@ -235,7 +258,7 @@
         }
         if (!config.scope || (!meta.extra && pageEvents.indexOf(name) < 0)) return true;
         var key = prefix + name;
-        var serialized = JSON.stringify(meta.extra ? [meta.cartId, meta.extra] : payload);
+        var serialized = JSON.stringify(meta.extra ? [meta.cartId, meta.label || meta.extra] : payload);
         var hash = 0;
         for (var i = 0; i < serialized.length; i++) hash = (Math.imul(31, hash) + serialized.charCodeAt(i)) | 0;
         var signature = String(hash);
@@ -254,5 +277,5 @@
     };
   }
 
-  return { pageGuard, storage, storageKey, createPurchaseGuard, createQueue, navigation, FAST_MS, SLOW_MS, FAST_ATTEMPTS, LIMIT };
+  return { pageGuard, storage, storageKey, createPurchaseGuard, createQueue, navigation, FAST_MS, SLOW_MS, FAST_ATTEMPTS, CLAIM_RETRIES, LIMIT };
 }));

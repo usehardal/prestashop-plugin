@@ -79,20 +79,34 @@
     var tag = doc && doc.getElementById && doc.getElementById('hardalanalytics-tracker');
     if (!tag || tag.dataset.loaded) return;
 
-    // The confirmation hook has already saved the order. Virgo reads location
-    // directly, starting with its automatic page view.
-    if (config.page === 'order-confirmation') {
-      try {
-        var url = new URL(win.location.href);
-        Array.from(url.searchParams.keys()).forEach(function (key) {
-          if (/(?:key|token)$|^(?:id_cart|email|password|passwd)$/i.test(key)) url.searchParams.delete(key);
-        });
-        if (url.href !== win.location.href) win.history.replaceState(win.history.state, '', url.href);
-      } catch (error) {
-        // Leave the purchase recoverable without loading Virgo on a sensitive URL.
-        return;
-      }
+    function sensitive(key) {
+      return /(?:key|token)$|^(?:id_cart|id_customer|email|password|passwd|reset_token.*|token_.+)$/i.test(key);
     }
+    function credentials(url) {
+      return url.username || url.password || Array.from(url.searchParams.keys()).some(sensitive)
+        || Array.from(new URLSearchParams(url.hash.slice(1).split('?').pop()).keys()).some(sensitive);
+    }
+    try {
+      if (doc.referrer && credentials(new URL(doc.referrer))) return false;
+      var url = new URL(win.location.href);
+      if (credentials(url)) {
+        if (config.page !== 'order-confirmation') return false;
+        if (doc.readyState === 'loading') {
+          doc.addEventListener('DOMContentLoaded', function () { loadTracker(win, config, bridge); }, { once: true });
+          return;
+        }
+        Array.from(doc.forms || []).forEach(function (form) {
+          var action = (form.getAttribute('action') || '').trim();
+          if (!action || action.charAt(0) === '#') form.setAttribute('action', action ? new URL(action, url).href : url.href);
+        });
+        Array.from(url.searchParams.keys()).forEach(function (key) {
+          if (sensitive(key)) url.searchParams.delete(key);
+        });
+        if (credentials(url)) return false;
+        win.history.replaceState(win.history.state, '', url.href);
+        if (credentials(new URL(win.location.href))) return false;
+      }
+    } catch (error) { return false; }
 
     var script = doc.createElement('script');
     script.async = true;
@@ -116,6 +130,7 @@
     var observed;
     var active = true;
     var loading;
+    var failures = 0;
 
     function prepare(script) {
       loading = script;
@@ -123,23 +138,40 @@
       if (decision) script.setAttribute('data-consent', decision);
     }
 
+    function reconcile(hrd) {
+      if (!active || getHrd() !== hrd) return;
+      if (decision === 'denied' && readConsent(hrd) === 'granted') {
+        pending = 'denied';
+        poll();
+      } else if (decision === 'granted' && !started) poll();
+    }
+
     function identify(hrd) {
       if (!active || started || decision === 'denied' || pending || !config || !config.identify
           || !config.identityUrl || typeof hrd.identify !== 'function' || readConsent(hrd) !== 'granted') return;
       var token = generation;
       started = true;
+      function retry() {
+        if (token !== generation || ++failures >= 3) return;
+        started = false;
+        schedule(function () { if (active && token === generation) poll(); }, delivery.SLOW_MS);
+      }
       http(config.identityUrl, { consent: 'granted' }).then(function (body) {
         if (token !== generation) return;
         if (!body || !body.ok || !body.userId || getHrd() !== hrd || readConsent(hrd) !== 'granted') {
-          started = false;
+          retry();
           return;
         }
-        hrd.identify(String(body.userId), nonEmptyTraits(body.traits));
-      }).catch(function () { if (token === generation) started = false; });
+        return Promise.resolve(hrd.identify(String(body.userId), nonEmptyTraits(body.traits))).then(function (result) {
+          reconcile(hrd);
+          if (result === false || (result && result.success === false)) retry();
+        });
+      }).catch(function () { reconcile(hrd); retry(); });
     }
 
     function invalidate() {
       generation++;
+      failures = 0;
       started = false;
     }
 
@@ -155,14 +187,9 @@
           if (decision !== 'granted') invalidate();
           var result = original.apply(hrd, arguments);
           if (result && typeof result.then === 'function') {
-            result.then(function () {
-              if (active && decision === 'denied' && readConsent(hrd) === 'granted') {
-                pending = 'denied';
-                poll();
-              }
-            }, function () {});
+            result.then(function () { reconcile(hrd); }, function () { reconcile(hrd); });
           }
-          if (decision === 'granted') identify(hrd);
+          if (decision === 'granted' && !pending) poll();
           return result;
         };
       }
@@ -180,13 +207,15 @@
     }
 
     function poll() {
-      if (polling) return;
+      if (!active) return;
       var hrd;
       try { hrd = tracker(); } catch (error) { hrd = null; }
       if (hrd) {
         identify(hrd);
-        return;
+        if (started || !config || !config.identify || !config.identityUrl || decision === 'denied'
+            || (!decision && readConsent(hrd) === 'denied')) return;
       }
+      if (polling) return;
       polling = true;
       schedule(function () {
         polling = false;

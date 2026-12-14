@@ -99,16 +99,35 @@ $module = configuredModule();
 fillHatProduct();
 Tools::$values['id_product'] = 3;
 $module->context->controller->php_self = 'product';
+Product::$prices['3:0:0'] = 73.61;
 $productHtml = $module->hookDisplayHeader([]);
 $productConfig = configFromHtml($productHtml);
 check($productConfig['page'] === 'product' && $productConfig['productId'] === 3, 'product requests a snapshot');
-check(strpos($productHtml, 'SKU-3') === false, 'personalized prices stay out of HTML');
-$productConfig['events'][] = ['payload' => $module->buildAddToCartPayload(3, 0, 1)];
-check_eq($productConfig['events'][0]['payload']['value'], 10.0, 'view_item value is the tax-excluded price');
-check_eq($productConfig['events'][0]['payload']['items'][0]['item_id'], 'SKU-3', 'view_item item_id is the reference');
-check_eq($productConfig['events'][0]['payload']['items'][0]['item_sku'], 'SKU-3', 'view_item includes item_sku');
-check_eq($productConfig['events'][0]['payload']['items'][0]['quantity'], 1, 'view_item quantity is 1');
-check(strpos($productConfig['events'][0]['payload']['items'][0]['item_url'], '/product/3') !== false, 'view_item includes the product url');
+check(!$productConfig['events'] && strpos($productHtml, '73.61') === false && strpos($productHtml, 'SKU-3') === false, 'personalized prices stay out of HTML');
+
+function storefrontSnapshot($module, $config, $event)
+{
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+    $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+    $session = hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => $config['scope']]);
+    $_SERVER['HTTP_X_HARDAL_TOKEN'] = $session['token'];
+    $params = $config['page'] === 'product' ? [
+        'id_product' => (string) $config['productId'], 'id_product_attribute' => (string) $config['attribute'], 'quantity' => '1',
+    ] : ['scope' => 'cart'];
+    $response = hardalRequest($module, 'Snapshot', $params);
+    unset($_SERVER['HTTP_X_HARDAL_TOKEN']);
+    check($response['ok'], $event . ' private snapshot');
+    $GLOBALS['storefrontCases'][] = compact('config', 'params', 'response', 'event');
+
+    return $response['payload'];
+}
+
+$productPayload = storefrontSnapshot($module, $productConfig, 'view_item');
+check_eq($productPayload['value'], 73.61, 'view_item value is the tax-excluded price');
+check_eq($productPayload['items'][0]['item_id'], 'SKU-3', 'view_item item_id is the reference');
+check_eq($productPayload['items'][0]['item_sku'], 'SKU-3', 'view_item includes item_sku');
+check_eq($productPayload['items'][0]['quantity'], 1, 'view_item quantity is 1');
+check(strpos($productPayload['items'][0]['item_url'], '/product/3') !== false, 'view_item includes the product url');
 check($productConfig['identify'] === true, 'identify is enabled in the page config without traits');
 check(strpos($productHtml, 'page_view') === false, 'the module does not send its own page_view');
 
@@ -125,7 +144,7 @@ foreach ([0 => 'SKU-M', 8 => 'SKU-L'] as $requested => $sku) {
     }
     $module->context->controller->php_self = 'product';
     $config = configFromHtml($module->hookDisplayHeader([]));
-    $item = $module->buildAddToCartPayload($config['productId'], $module->resolveAttribute(3, $config['attribute'], ''), 1)['items'][0];
+    $item = storefrontSnapshot($module, $config, 'view_item')['items'][0];
     check_eq($item['item_id'], $sku, 'view_item uses the requested or default combination');
     $added = $module->buildAddToCartPayload(3, $requested ?: 7, 1);
     check_eq($item['item_sku'], $added['items'][0]['item_sku'], 'view and cart SKUs agree');
@@ -149,8 +168,8 @@ $module->context->cart->products = [[
 ]];
 $cartConfig = configFromHtml($module->hookDisplayHeader([]));
 check($cartConfig['page'] === 'cart' && !$cartConfig['events'], 'cart HTML requests a private view_cart');
-$cartConfig['events'][] = ['payload' => $module->buildCartSnapshot()];
-check_eq($cartConfig['events'][0]['payload']['value'], 20.0, 'view_cart excludes tax');
+$snapshot = storefrontSnapshot($module, $cartConfig, 'view_cart');
+check_eq($snapshot['value'], 20.0, 'view_cart excludes tax');
 
 $module = configuredModule();
 $module->context->controller->php_self = 'order';
@@ -167,9 +186,9 @@ $module->context->cart->products = [[
 $module->context->cart->rules = [['code' => 'WELCOME10']];
 $checkout = configFromHtml($module->hookDisplayHeader([]));
 check($checkout['page'] === 'order' && !$checkout['events'], 'checkout requests private begin_checkout');
-$checkout['events'][] = ['payload' => $module->buildCartSnapshot()];
-check_eq($checkout['events'][0]['payload']['coupon'], 'WELCOME10', 'begin_checkout includes the cart rule code');
-check_eq($checkout['events'][0]['payload']['value'], 10.0, 'begin_checkout value excludes shipping and tax');
+$snapshot = storefrontSnapshot($module, $checkout, 'begin_checkout');
+check_eq($snapshot['coupon'], 'WELCOME10', 'begin_checkout includes the cart rule code');
+check_eq($snapshot['value'], 10.0, 'begin_checkout value excludes shipping and tax');
 
 $module = configuredModule();
 fillHatProduct();

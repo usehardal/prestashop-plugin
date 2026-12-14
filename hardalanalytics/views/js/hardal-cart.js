@@ -47,7 +47,7 @@
     }
     var attribute = Number(product.id_product_attribute || product.product_attribute_id || 0);
     if (attribute > 0) {
-      return String(attribute);
+      return 'combination:' + attribute;
     }
     if (product.id_product != null && String(product.id_product) !== '') {
       return String(product.id_product);
@@ -314,28 +314,6 @@
     return Promise.resolve(false);
   }
 
-  function checkoutPayload(cart, extra) {
-    if (!cart || typeof cart.currency !== 'string' || typeof cart.value !== 'number' || !Array.isArray(cart.items) || !cart.items.length) {
-      return null;
-    }
-    extra = extra || {};
-    var payload = {
-      currency: cart.currency,
-      value: cart.value,
-    };
-    if (cart.coupon) {
-      payload.coupon = String(cart.coupon);
-    }
-    if (extra.shipping_tier) {
-      payload.shipping_tier = String(extra.shipping_tier);
-    }
-    if (extra.payment_type) {
-      payload.payment_type = String(extra.payment_type);
-    }
-    payload.items = cart.items;
-    return payload;
-  }
-
   function bindCart(win, config, queue, http, bindWhenReady, schedule) {
     var cartBound = false;
     function attach() {
@@ -346,29 +324,37 @@
       if (!ps || typeof ps.on !== 'function') {
         return false;
       }
-      // Core can replace prestashop.cart before our listener runs.
+      // Only private quantities can establish the baseline on a cached page.
       if (ps.currency && ps.currency.iso_code) {
         config.currency = ps.currency.iso_code;
         config.precision = ps.currency.precision;
       }
-      var previous = copyProducts(cartProducts(ps.cart));
+      var previous;
       var restoring;
+      function refresh() {
+        if (!config.snapshotUrl) return;
+        var pending = restoring = [];
+        http(config.snapshotUrl, { scope: 'quantities' }).then(function (body) {
+          return body.ok && Array.isArray(body.products) ? body.products : null;
+        }).catch(function () { return null; }).then(function (products) {
+          if (restoring !== pending) return;
+          restoring = null;
+          var before = previous;
+          previous = products;
+          var seen = new Set();
+          pending.forEach(function (event) { update(event, before, seen); });
+        });
+      }
+      refresh();
       if (win.addEventListener) win.addEventListener('pageshow', function (event) {
-        if (!event.persisted || !config.snapshotUrl) return;
-        var request = http(config.snapshotUrl, { scope: 'quantities' }).then(function (body) {
-          if (restoring === request) previous = body.ok ? body.products : null;
-        }).catch(function () { if (restoring === request) previous = null; });
-        restoring = request;
+        if (event.persisted) refresh();
       });
       ps.on('updateCart', function (event) {
-        if (restoring) {
-          var request = restoring;
-          request.then(function () {
-            if (restoring === request) update(event);
-          });
-        } else update(event);
+        if (queue.changed) queue.changed();
+        if (restoring) restoring.push(event);
+        else update(event);
       });
-      function update(event) {
+      function update(event, before, seen) {
         if (!event || cartFailed(event.resp)) return;
         var reason = event.reason || {};
         var resp = event.resp || {};
@@ -380,13 +366,30 @@
           : reason.idCustomization || reason.id_customization || 0;
         if (!id) return;
         var line = findCartProduct(previous, id, attr, custom);
-        if ((!action || action === 'update-quantity') && previous && resp.quantity != null) {
+        // The refresh may already include the first mutation for this line.
+        var baseline = previous;
+        var key = [id, attr, custom].join(':');
+        var result = resp.quantity == null && action === 'delete-from-cart' ? 0 : Number(resp.quantity);
+        if (seen && !seen.has(key) && result === Number(line ? line.quantity : 0)) {
+          var prior = findCartProduct(before, id, attr, custom);
+          baseline = before;
+          if (!before || result === Number(prior ? prior.quantity : 0)
+              || (action !== 'delete-from-cart' && (reason.quantity || reason.downUrl || reason.upUrl))) {
+            baseline = null;
+            if (!action || action === 'update-quantity') action = reason.downUrl ? 'remove-from-cart' : 'add-to-cart';
+            reason = Object.assign({ quantity: 1 }, reason);
+          }
+        }
+        if (seen) seen.add(key);
+        if ((!action || action === 'update-quantity') && baseline && resp.quantity != null) {
+          line = findCartProduct(baseline, id, attr, custom);
           action = Number(resp.quantity) > Number(line ? line.quantity : 0) ? 'add-to-cart' : 'remove-from-cart';
         }
         event = { resp: resp, reason: Object.assign({}, reason, {
           idProduct: id, idProductAttribute: attr, idCustomization: custom, linkAction: action,
         }) };
-        onUpdateCart(event, config, queue, http, previous);
+        onUpdateCart(event, config, queue, http, baseline);
+        line = findCartProduct(previous, id, attr, custom);
         var products = updatedProducts(event);
         if (products) {
           previous = copyProducts(products);
@@ -412,6 +415,6 @@
 
   return {
     roundMoney, numeric, taxExcludedUnit, buildCommercePayload, parseAddedItem, parseRemovedItem,
-    lineAction, onUpdateCart, checkoutPayload, bindCart, requestSnapshot, isTrackablePayload,
+    lineAction, onUpdateCart, bindCart, requestSnapshot, isTrackablePayload,
   };
 }));

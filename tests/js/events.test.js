@@ -162,12 +162,14 @@ async function main() {
   };
   hardal.createBrowserApi(cartShop, {
     autoBoot: false,
-    http: async (url) => {
+    http: async (url, data) => {
+      if (data && data.scope === 'quantities') return { ok: true, products: [{ id_product: 3, quantity: 2 }] };
       const quantity = Number(new URL(url).searchParams.get('quantity'));
       requests.push(quantity);
       return { currency: 'EUR', value: 10 * quantity, items: [{ quantity }] };
     },
   }).boot({ ready: true, currency: 'EUR', snapshotUrl: 'https://shop.example/snapshot', events: [] });
+  await new Promise(resolve => setImmediate(resolve));
   const add = hatEvent('add-to-cart', 1, 3);
   delete add.reason.quantity;
   cartShop.prestashop.cart = add.reason.cart;
@@ -513,6 +515,7 @@ async function main() {
   check(stalled.pending().length <= 100, 'unavailable tracker backlog is bounded');
   updateCart({ reason: deletion, resp: { ok: true } });
   checkDeep(requests, [1, 3, 4, 4], 'duplicate deletion has no delta');
+  await require('./round-three.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload, hatEvent });
   await require('./privacy.cjs')({ hardal, check, checkDeep, fakeWindow });
   await require('./recovery.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload });
   await require('./delivery.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload });

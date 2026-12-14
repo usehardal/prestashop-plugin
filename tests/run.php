@@ -5,8 +5,12 @@ require __DIR__ . '/php/settings_test.php';
 require __DIR__ . '/php/script_tag_test.php';
 require __DIR__ . '/php/events_test.php';
 require __DIR__ . '/php/purchase_dedup_test.php';
+require __DIR__ . '/php/ajax_fixture.php';
 require __DIR__ . '/php/module_test.php';
 
+if (isset($argv[1])) {
+    file_put_contents($argv[1], json_encode($GLOBALS['storefrontCases']));
+}
 require __DIR__ . '/php/ajax_test.php';
 require __DIR__ . '/php/round_one_test.php';
 

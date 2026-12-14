@@ -64,8 +64,10 @@ trait HardalBasket
         $products = $cart->getOrderTotal(false, Cart::ONLY_PRODUCTS);
         $discount = $products - $cart->getOrderTotal(false, Cart::BOTH_WITHOUT_SHIPPING);
 
+        $rules = (array) $cart->getCartRules();
+
         return $this->builder($currency)->beginCheckout(
-            $currency->iso_code, $this->rowsFromCart(), $this->couponFromCart($cart), $discount, $products
+            $currency->iso_code, $this->rowsFromCart(), $this->codesFromRules($rules), $discount, $products, $rules
         );
     }
 
@@ -290,22 +292,13 @@ trait HardalBasket
         }
 
         return [
+            'rules' => $rules,
             'products' => $order->total_products ?? null,
             'discount' => max(0, $discount),
             'tax' => $tax,
             'shipping' => max(0, $shipping),
             'coupon' => $this->codesFromRules($rules),
         ];
-    }
-
-    private function couponFromCart($cart)
-    {
-        if (!is_object($cart) || !method_exists($cart, 'getCartRules')) {
-            return '';
-        }
-        $rules = $cart->getCartRules();
-
-        return $this->codesFromRules(is_array($rules) ? $rules : []);
     }
 
     private function codesFromRules(array $rules)

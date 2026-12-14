@@ -113,7 +113,7 @@ class HardalCatalogMapper
 
         $attribute = $this->attributeId($row);
         if ($attribute > 0) {
-            return (string) $attribute;
+            return 'combination:' . $attribute;
         }
 
         if (isset($row['id_product']) && (string) $row['id_product'] !== '') {

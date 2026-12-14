@@ -16,7 +16,7 @@
   ],
   "item": [
     {
-      "name": "Get storefront token",
+      "name": "Get storefront token and opaque replay owner",
       "request": {
         "method": "POST",
         "url": "{{base}}/authevent?ajax=1",

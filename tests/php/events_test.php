@@ -10,11 +10,11 @@ check($sku === 'SKU-3', 'item_id uses the reference when it is present');
 $fallbackId = $mapper->itemId(['id_product' => 3, 'reference' => '  ']);
 check($fallbackId === '3', 'item_id falls back to the product id');
 $combinationId = $mapper->itemId(['id_product' => 3, 'id_product_attribute' => 9, 'reference' => '']);
-check($combinationId === '9', 'without a reference, item_id is the combination id');
+check($combinationId === 'combination:9', 'without a reference, item_id is the combination id');
 $referenceWins = $mapper->itemId(['id_product' => 3, 'id_product_attribute' => 9, 'reference' => 'SKU-3-M']);
 check($referenceWins === 'SKU-3-M', 'a reference wins over the combination id');
 $orderRef = $mapper->itemId(['product_id' => 9, 'product_reference' => '']);
-check($orderRef === '9', 'order rows without a reference use product_id');
+check($orderRef === '9' && $orderRef !== $combinationId, 'order rows without a reference use product_id');
 
 $unit = $mapper->unitPriceExclTax([
     'price_with_reduction_without_tax' => 10,

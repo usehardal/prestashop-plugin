@@ -21,9 +21,10 @@ $order->products = [[
     'category_name' => 'Accessories',
     'manufacturer_name' => 'Hardal',
 ]];
+Tools::$values = ['id_cart' => $order->id_cart, 'key' => $order->secure_key];
 $confirmation = $module->hookDisplayOrderConfirmation(['order' => $order]);
 
-if ($header !== '' || $confirmation !== '' || trackerTagCount($header) !== 0) {
+if (Db::getInstance()->rows || $header !== '' || $confirmation !== '' || trackerTagCount($header) !== 0) {
     fwrite(STDERR, "Back office constant still rendered storefront output.\n");
     exit(1);
 }

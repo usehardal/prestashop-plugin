@@ -42,6 +42,10 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow }) {
       window.hrd = { consent() {}, track(name) { seen.push([name, window.location.href]); } };
     }
   });
+  const forms = ['', null, '#register', '/other'].map(action => ({
+    action, getAttribute() { return this.action; }, setAttribute(key, value) { this[key] = value; },
+  }));
+  win.document.forms = forms;
   const purchase = { name: 'purchase', id: 'id', receipt: 'opaque', ttl: 58, payload: { transaction_id: 'ORDER' } };
   const http = async () => ({ ok: true, events: [purchase] });
   hardal.createBrowserApi(win, { http }).boot({ ready: true, page: 'order-confirmation', authUrl: '/auth' });
@@ -55,12 +59,20 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow }) {
   checkDeep(seen, [['page_view', clean], ['purchase', clean]], 'page view and private purchase see only the cleaned confirmation URL');
   checkDeep(win.history.state, { step: 3 }, 'confirmation preserves history state');
 
+  checkDeep(forms.map(f => f.action), [original, original, original.replace('#thanks', '#register'), '/other'], 'current URL form actions preserved');
+  const reset = 'https://shop.example/password?reset_token=x&id_customer=9&key=k';
+  for (const href of [reset, 'https://shop.example/']) {
+    const sensitive = storefront(href, () => check(false, 'credential URL or referrer exposed'));
+    if (href !== reset) sensitive.document.referrer = reset;
+    hardal.createBrowserApi(sensitive).boot({ ready: true });
+    check(!sensitive.document.getElementById('hardalanalytics-tracker').dataset.loaded, 'sensitive page or referrer skips tracker');
+  }
   const product = 'https://shop.example/p?utm_campaign=summer%20sale&utm_medium=cpc&key=a&id_cart=7#size';
   const urls = [];
   const other = storefront(product, window => urls.push(window.location.href));
   other.history.replaceState = () => check(false, 'unexpected history change');
   hardal.createBrowserApi(other).boot({ ready: true, page: 'product' });
-  checkDeep(urls, [product], 'non-confirmation URL and campaign parameters untouched');
+  check(!urls.length && other.location.href === product, 'credential URL left intact with tracker suppressed');
 
   const blocked = storefront(original, () => check(false, 'tracker loaded with sensitive URL'));
   blocked.history.replaceState = () => { throw new Error('blocked'); };

@@ -8,6 +8,7 @@ class Db
     public const INSERT_IGNORE = 2;
     public $rows = [];
     public $legacyTable = false;
+    public $legacy = [];
     public $migrationFails = false;
     private $before;
     private $affected;
@@ -19,6 +20,9 @@ class Db
 
     public function insert($table, $data, $null, $cache, $type)
     {
+        if ($this->migrationFails) {
+            return false;
+        }
         $id = $data['event_id'];
         if (!isset($this->rows[$id])) {
             $this->rows[$id] = $data + ['done' => 0, 'lease_end' => 0, 'receipt' => ''];
@@ -44,11 +48,17 @@ class Db
     public function execute($sql)
     {
         $this->affected = 0;
-        if (strpos($sql, 'INSERT IGNORE INTO `ps_hardal_delivery`') === 0) {
-            return !$this->migrationFails;
+        if (strpos($sql, 'DELETE FROM `ps_hardal_delivery`') === 0) {
+            foreach ($this->rows as $id => $row) {
+                if ($row['expires'] <= time() && !($row['done'] && $row['kind'] === 'purchase'
+                    && strpos($sql, "kind = 'purchase' AND done = 1") !== false)) {
+                    unset($this->rows[$id]);
+                }
+            }
         }
         if ($sql === 'DROP TABLE `ps_hardal_refund`') {
             $this->legacyTable = false;
+            $this->legacy = [];
         }
         if ($sql === 'START TRANSACTION') {
             $this->before = Configuration::$store;
@@ -80,6 +90,9 @@ class Db
     {
         if (strpos($sql, 'SHOW TABLES') === 0) {
             return $this->legacyTable ? [['ps_hardal_refund']] : [];
+        }
+        if (strpos($sql, 'FROM `ps_hardal_refund`') !== false) {
+            return $this->legacy;
         }
         $rows = [];
         foreach ($this->rows as $row) {

@@ -85,6 +85,18 @@ $cartBody = hardalRequest($module, 'Snapshot', ['scope' => 'cart']);
 check_eq($cartBody['cartId'], 1, 'private cart snapshot includes checkout identity');
 $params = ['id_product' => '3', 'id_customization' => '11', 'quantity' => '2'];
 check_eq(hardalRequest($module, 'Snapshot', $params)['payload']['value'], 24, 'customized snapshot endpoint preserves surcharge');
+$cart = $module->context->cart;
+$cart->products = [
+    ['id_product' => 3, 'cart_quantity' => 2, 'name' => 'Hat', 'price_with_reduction_without_tax' => 5],
+    ['id_product' => 4, 'cart_quantity' => 1, 'name' => 'Scarf', 'price_with_reduction_without_tax' => 10],
+];
+$cart->discount = 5;
+$cart->rules = [['gift_product' => 3, 'gift_product_attribute' => 0, 'value_tax_exc' => 5, 'reduction_percent' => '0.00']];
+$gift = $module->buildCartSnapshot();
+check_eq(array_column($gift['items'], 'price'), [0, 5, 10], 'one gift unit is free without discounting the paid unit or scarf');
+check_eq($gift['value'], 15, 'gift total reconciles');
+$cart->rules = [['reduction_product' => 4, 'value_tax_exc' => 5]];
+check_eq(array_column($module->buildCartSnapshot()['items'], 'price'), [5, 5], 'voucher reduces eligible product only');
 $module->context->cart->products = [];
 check(!hardalRequest($module, 'Snapshot', $params)['denied'], 'removed customization permits prior line fallback');
 Product::$fixtures[3]['active'] = false;
@@ -95,7 +107,21 @@ check(strpos($module->trackingScope(), 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') !
 
 $db = Db::getInstance();
 $db->legacyTable = true;
+$legacy = Configuration::get(Hardalanalytics::KEY_TENANT) . ':' . Configuration::get(Hardalanalytics::KEY_SOURCE);
+$db->legacy = [
+    ['id_shop' => 1, 'id_customer' => 7, 'id_order_slip' => 21, 'destination' => hash('sha256', $legacy)],
+    ['id_shop' => 1, 'id_customer' => 7, 'id_order_slip' => 22, 'destination' => hash('sha256', 'other')],
+];
 $db->migrationFails = true;
 check(!$module->migrateRefunds() && $db->legacyTable, 'failed migration preserves old refund table');
 $db->migrationFails = false;
 check($module->migrateRefunds() && !$db->legacyTable && $module->migrateRefunds(), 'refund migration is repeatable');
+$module->context->customer->logged = true;
+$module->context->customer->id = 8;
+check_eq($module->claimDeliveries()['events'], [], 'other customer cannot claim migrated refund');
+$module->context->customer->id = 7;
+$migrated = $module->claimDeliveries()['events'];
+$canonical = hash('sha256', strtolower($legacy));
+check_eq(array_column($migrated, 'id'), [hash('sha256', $canonical . ':refund:21')], 'only matching legacy destination is canonicalized and claimable');
+check_eq($migrated[0]['payload']['value'], 12.34, 'migrated slip retains original refund');
+check(isset($db->rows[hash('sha256', hash('sha256', 'other') . ':refund:22')]), 'unrelated destination preserved');
