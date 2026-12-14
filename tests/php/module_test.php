@@ -2,9 +2,14 @@
 
 echo "\n# module lifecycle and storefront guard\n";
 
+require_once dirname(__DIR__, 2) . '/hardalanalytics/upgrade/upgrade-1.0.1.php';
+$existing = resetHardalState();
+check(upgrade_module_1_0_1($existing), 'module upgrade succeeds');
+check_eq($existing->hooks, ['displayBeforeBodyClosingTag'], 'upgrade registers the late hook');
+
 $module = resetHardalState();
 check($module->install() === true, 'install succeeds');
-check_eq($module->hooks, ['displayHeader', 'displayOrderConfirmation', 'actionAuthentication', 'actionCustomerAccountAdd'], 'install registers the storefront and account hooks');
+check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'displayOrderConfirmation', 'actionAuthentication', 'actionCustomerAccountAdd'], 'install registers the storefront and account hooks');
 check(Configuration::get(Hardalanalytics::KEY_AUTO) == 1, 'auto-track defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_SPA) == 1, 'spa defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_IDENTIFY) == 1, 'identify defaults to on');
@@ -104,6 +109,27 @@ check(strpos($productConfig['events'][0]['payload']['items'][0]['item_url'], '/p
 check($productConfig['identify'] === true, 'identify is enabled in the page config without traits');
 check(strpos($productHtml, 'page_view') === false, 'the module does not send its own page_view');
 
+foreach ([0 => 'SKU-M', 8 => 'SKU-L'] as $requested => $sku) {
+    $module = configuredModule();
+    fillHatProduct();
+    Product::$defaults[3] = 7;
+    Combination::$fixtures[7] = ['reference' => 'SKU-M'];
+    Combination::$fixtures[8] = ['reference' => 'SKU-L'];
+    Product::$attributes['3:7'] = [['group' => 'Size', 'value' => 'M']];
+    Tools::$values['id_product'] = 3;
+    if ($requested) {
+        Tools::$values['id_product_attribute'] = $requested;
+    }
+    $module->context->controller->php_self = 'product';
+    $item = configFromHtml($module->hookDisplayHeader([]))['events'][0]['payload']['items'][0];
+    check_eq($item['item_id'], $sku, 'view_item uses the requested or default combination');
+    $added = $module->buildAddToCartPayload(3, $requested ?: 7, 1);
+    check_eq($item['item_sku'], $added['items'][0]['item_sku'], 'view and cart SKUs agree');
+    if (!$requested) {
+        check_eq($item['item_variant'], 'Size: M', 'view_item includes the default variant');
+    }
+}
+
 $module = configuredModule();
 $module->context->controller->php_self = 'cart';
 $module->context->cart->products = [[
@@ -144,14 +170,20 @@ $module = configuredModule();
 fillHatProduct();
 $module->context->controller->php_self = 'search';
 $module->context->smarty = new HardalTestSmarty();
+Tools::$values['s'] = 'hat';
+$header = $module->hookDisplayHeader([]);
+check(trackerTagCount($header) === 1 && str_contains($header, 'hardal-events.js'), 'listing scripts stay in the header');
+check(configFromHtml($header) === null, 'listing config waits for product search');
 $module->context->smarty->vars['listing'] = [
     'label' => 'Search',
     'products' => [
         ['id_product' => 3, 'id_product_attribute' => 0],
     ],
 ];
-Tools::$values['s'] = 'hat';
-$search = configFromHtml($module->hookDisplayHeader([]));
+$footer = $module->hookDisplayBeforeBodyClosingTag([]);
+check(trackerTagCount($footer) === 0, 'footer does not repeat the tracker');
+check($module->hookDisplayBeforeBodyClosingTag([]) === '', 'listing config is printed once');
+$search = configFromHtml($footer);
 $names = [];
 foreach ($search['events'] as $event) {
     $names[] = $event['name'];
@@ -173,6 +205,20 @@ check_eq($listEvent['item_list_id'], 'search', 'search list id');
 check_eq($listEvent['items'][0]['index'], 0, 'listing items are indexed');
 check_eq($search['list']['map']['3:0'], 0, 'the click map points at the list item');
 
+$module = configuredModule();
+fillHatProduct();
+$module->context->controller->php_self = 'category';
+$module->context->smarty = new HardalTestSmarty();
+Tools::$values['id_category'] = 8;
+$module->hookDisplayHeader([]);
+$module->context->smarty->vars['listing'] = ['products' => [['id_product' => 3]]];
+$module->context->employee = (object) ['id' => 4];
+check($module->hookDisplayBeforeBodyClosingTag([]) === '', 'the late hook checks the output guard');
+$module->context->employee = null;
+$category = configFromHtml($module->hookDisplayBeforeBodyClosingTag([]));
+check_eq(array_column($category['events'], 'name'), ['view_item_list'], 'category queues one list after search');
+check_eq($category['list']['item_list_id'], 'category-8', 'category map uses the category id');
+
 // ArrayObject implements ArrayAccess, IteratorAggregate and Countable.
 final class HardalTestProductListingLazyArray extends ArrayObject
 {
@@ -183,6 +229,7 @@ fillHatProduct();
 $module->context->controller->php_self = 'search';
 $module->context->smarty = new HardalTestSmarty();
 unset(Tools::$values['s']);
+$module->hookDisplayHeader([]);
 Product::$fixtures[4] = array_merge(Product::$fixtures[3], ['reference' => 'SKU-4']);
 $module->context->smarty->vars['listing'] = new ArrayObject([
     'search_query' => 'caps',
@@ -191,7 +238,7 @@ $module->context->smarty->vars['listing'] = new ArrayObject([
         new HardalTestProductListingLazyArray(['id_product' => 3]),
     ]),
 ]);
-$lazyConfig = configFromHtml($module->hookDisplayHeader([]));
+$lazyConfig = configFromHtml($module->hookDisplayBeforeBodyClosingTag([]));
 $lazyEvents = array_column($lazyConfig['events'], 'payload', 'name');
 $lazyItems = $lazyEvents['view_item_list']['items'];
 check_eq(array_column($lazyItems, 'item_id'), ['SKU-4', 'SKU-3'], 'lazy products populate view_item_list');
@@ -205,6 +252,7 @@ check_eq($productKeys, ['4:7', '3:0'], 'snapshot keys omit skipped products and 
 $module = configuredModule();
 fillHatProduct();
 $order = new Order();
+$order->id_currency = 2;
 $order->reference = 'XKBKNABJK';
 $order->total_shipping_tax_excl = 5.99;
 $order->total_paid_tax_excl = 20;
@@ -221,6 +269,7 @@ $order->products = [[
     'manufacturer_name' => 'Hardal',
 ]];
 $first = $module->hookDisplayOrderConfirmation(['order' => $order]);
+check(str_contains($first, '"currency":"USD"'), 'purchase uses the USD order despite the EUR storefront');
 check(strpos($first, 'XKBKNABJK') !== false, 'purchase is armed with the order reference');
 check(strpos($first, '"tax":6.2') !== false || strpos($first, '"tax":6.20') !== false, 'purchase tax is separate from value');
 check(strpos($first, '"shipping":5.99') !== false, 'purchase shipping is separate from value');
@@ -230,6 +279,10 @@ check($module->hookDisplayOrderConfirmation(['order' => $order]) === '', 'a seco
 check(strpos((string) $module->context->cookie->hardalanalytics_purchases, 'XKBKNABJK') !== false, 'the order reference is stored for reloads');
 
 $module = configuredModule();
+$order->reference = 'OTHER';
+$order->id_currency = 99;
+check(str_contains($module->renderOrderConfirmation($order), '"currency":"EUR"'), 'unknown currency falls back to storefront');
+
 $module->hookActionCustomerAccountAdd([]);
 $module->hookActionAuthentication([]);
 check($module->consumeAuthEvent() === 'sign_up', 'registration is sign_up even when login also fires');

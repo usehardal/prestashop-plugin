@@ -944,8 +944,9 @@
       }
     }
 
-    if (options.autoBoot !== false) {
-      bootFromPage();
+    if (options.autoBoot !== false && !bootFromPage() && win.document && win.document.readyState === 'loading') {
+      // Listing pages render their config after the product search.
+      win.document.addEventListener('DOMContentLoaded', bootFromPage, { once: true });
     }
 
     return {

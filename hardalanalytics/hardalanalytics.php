@@ -48,11 +48,15 @@ class Hardalanalytics extends Module
     /** @var bool */
     private $headerSent = false;
 
+    private const LISTING_PAGES = ['category', 'search', 'manufacturer', 'supplier', 'new-products', 'best-sales', 'prices-drop'];
+
+    private ?array $pendingListingSettings = null;
+
     public function __construct()
     {
         $this->name = 'hardalanalytics';
         $this->tab = 'analytics_stats';
-        $this->version = '1.0.0';
+        $this->version = '1.0.1';
         $this->author = 'Hardal';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -96,6 +100,7 @@ class Hardalanalytics extends Module
     {
         return parent::install()
             && $this->registerHook('displayHeader')
+            && $this->registerHook('displayBeforeBodyClosingTag')
             && $this->registerHook('displayOrderConfirmation')
             && $this->registerHook('actionAuthentication')
             && $this->registerHook('actionCustomerAccountAdd')
@@ -165,17 +170,35 @@ class Hardalanalytics extends Module
         }
 
         $this->headerSent = true;
-        $config = $this->pageConfig($ready['settings']);
-        $json = $this->jsonForScript($config);
-        if ($json === '') {
-            return $tag;
+        // Product search runs after displayHeader. Emit the single config once its rows exist.
+        $config = '';
+        if (in_array($this->pageName(), self::LISTING_PAGES, true)) {
+            $this->pendingListingSettings = $ready['settings'];
+        } else {
+            $config = $this->renderConfig($ready['settings']);
         }
-
         $scriptUrl = $this->scriptTag->escape($this->eventsScriptUrl());
 
-        return $tag
-            . '<script type="application/json" id="hardalanalytics-config">' . $json . '</script>'
-            . '<script src="' . $scriptUrl . '"></script>';
+        return $tag . $config . '<script src="' . $scriptUrl . '"></script>';
+    }
+
+    public function hookDisplayBeforeBodyClosingTag($params)
+    {
+        if ($this->pendingListingSettings === null || !$this->shouldOutput()) {
+            return '';
+        }
+
+        $settings = $this->pendingListingSettings;
+        $this->pendingListingSettings = null;
+
+        return $this->renderConfig($settings);
+    }
+
+    private function renderConfig(array $settings)
+    {
+        $json = $this->jsonForScript($this->pageConfig($settings));
+
+        return $json === '' ? '' : '<script type="application/json" id="hardalanalytics-config">' . $json . '</script>';
     }
 
     public function hookDisplayOrderConfirmation($params)
@@ -338,7 +361,9 @@ class Hardalanalytics extends Module
         }
 
         $rows = $this->rowsFromOrder($order);
-        $payload = $this->events->purchase($reference, $this->currencyIso(), $rows, $this->orderTotals($order));
+        $currency = !empty($order->id_currency) ? new Currency((int) $order->id_currency) : null;
+        $iso = $this->isLoaded($currency) ? strtoupper(trim((string) $currency->iso_code)) : '';
+        $payload = $this->events->purchase($reference, $iso ?: $this->currencyIso(), $rows, $this->orderTotals($order));
         if ($payload === null) {
             return '';
         }
@@ -368,8 +393,8 @@ class Hardalanalytics extends Module
         if ($page === 'product') {
             $idProduct = (int) Tools::getValue('id_product');
             $idAttribute = (int) Tools::getValue('id_product_attribute');
-            if ($idAttribute === 0 && isset($this->context->controller->id_product_attribute)) {
-                $idAttribute = (int) $this->context->controller->id_product_attribute;
+            if ($idAttribute === 0 && $idProduct > 0) {
+                $idAttribute = (int) Product::getDefaultAttribute($idProduct);
             }
             $row = $this->productRow($idProduct, $idAttribute, 1);
             $payload = $row === null ? null : $this->events->viewItem($currency, $row);
@@ -390,7 +415,7 @@ class Hardalanalytics extends Module
             if ($payload !== null) {
                 $events[] = ['name' => 'begin_checkout', 'payload' => $payload];
             }
-        } else {
+        } elseif (in_array($page, self::LISTING_PAGES, true)) {
             $list = $this->appendListingEvents($page, $events);
         }
 
@@ -417,11 +442,6 @@ class Hardalanalytics extends Module
      */
     private function appendListingEvents($page, array &$events)
     {
-        $listingPages = ['category', 'search', 'manufacturer', 'supplier', 'new-products', 'best-sales', 'prices-drop'];
-        if (!in_array($page, $listingPages, true)) {
-            return null;
-        }
-
         $listing = $this->smartyListing();
         $meta = $this->listMeta($page, $listing);
         $products = $this->listingArray($listing['products'] ?? []);

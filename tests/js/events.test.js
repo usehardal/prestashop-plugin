@@ -398,6 +398,34 @@ async function main() {
     list: { ...meta, map: { '3:0': 0, '5:0': 1 } },
     events: [{ name: 'view_item_list', payload: { ...meta, items: [{ item_id: 'HAT', index: 0 }] } }],
   };
+  shop.document.readyState = 'loading';
+  const lateConfig = { ...listingConfig, events: listingConfig.events.slice() };
+  lateConfig.events.push({ name: 'search', payload: { search_term: 'hat' } });
+  const lateApi = hardal.createBrowserApi(shop, {
+    http: async () => ({ ok: true, payload: refreshed, productKeys: ['4:7', '3:0'] }),
+  });
+  shop.document.getElementById = id => id === 'hardalanalytics-config'
+    ? { textContent: JSON.stringify(lateConfig) } : null;
+  shop.document.readyState = 'interactive';
+  handlers.DOMContentLoaded?.();
+  checkDeep(tracked.map(([name]) => name), ['view_item_list', 'search'], 'late listing boots at DOMContentLoaded');
+  lateApi.bootFromPage();
+  handlers.click({ target: links[2] });
+  handlers.clickQuickView({ idProduct: 3 });
+  const initial = { ...meta, items: listingConfig.events[0].payload.items };
+  checkDeep(tracked, [
+    ['view_item_list', initial], ['search', { search_term: 'hat' }],
+    ['select_item', initial], ['select_item', initial],
+  ], 'one initial listing and search, with click and quick view using the late map');
+  tracked.length = 0;
+  handlers.updateProductList();
+  await Promise.resolve();
+  handlers.click({ target: links[1] });
+  checkDeep(tracked, [
+    ['view_item_list', refreshed],
+    ['select_item', { ...meta, items: [refreshed.items[0]] }],
+  ], 'AJAX refresh updates the late list and click map');
+  tracked.length = 0;
   hardal.createBrowserApi(shop, {
     autoBoot: false,
     http: async () => ({ ok: true, payload: refreshed, productKeys: ['4:7', '3:0'] }),

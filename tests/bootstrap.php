@@ -268,6 +268,12 @@ class Product
     }
 
     public static $attributes = [];
+    public static $defaults = [];
+
+    public static function getDefaultAttribute($idProduct)
+    {
+        return self::$defaults[$idProduct] ?? 0;
+    }
 
     public function getCategories()
     {
@@ -439,8 +445,23 @@ class HardalTestSmarty
     }
 }
 
+class Currency
+{
+    public $id;
+    public $iso_code;
+
+    public function __construct($id)
+    {
+        if ($id === 2) {
+            $this->id = $id;
+            $this->iso_code = 'USD';
+        }
+    }
+}
+
 class Order
 {
+    public $id_currency = 0;
     public $id = 1;
     public $reference = '';
     public $products = [];
@@ -477,7 +498,7 @@ class HardalTestCookie
 class StorefrontController
 {
     public $php_self = 'index';
-    public $id_product_attribute = 0;
+    protected $id_product_attribute = 0;
 
     public function getLanguages()
     {
@@ -504,6 +525,7 @@ function resetHardalState()
     Product::$fixtures = [];
     Product::$prices = [];
     Product::$attributes = [];
+    Product::$defaults = [];
     Address::$fixtures = [];
     State::$fixtures = [];
     Country::$fixtures = [];
