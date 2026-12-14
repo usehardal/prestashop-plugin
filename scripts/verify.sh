@@ -13,6 +13,7 @@ done < <(find . -name '*.php' -not -path './dist/*')
 
 php tests/run.php || status=1
 node tests/js/events.test.js || status=1
+node tests/js/branch-name.test.mjs || status=1
 bash scripts/build-zip.sh || status=1
 
 exit "$status"
