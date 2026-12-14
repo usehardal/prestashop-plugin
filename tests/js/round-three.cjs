@@ -170,6 +170,7 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   await settle();
   pending = true;
   checkout.bus.termsUpdated();
+  checkout.bus.updatedDeliveryForm();
   checkout.emit('pagehide');
   const confirmation = page();
   const payments = [];
@@ -177,7 +178,8 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, viewPay
   confirmation.hrd = { track: (name, data) => payments.push([name, data.value]) };
   hardal.createBrowserApi(confirmation).boot({ ...order, page: 'order-confirmation' });
   await settle();
-  checkDeep(payments, [['add_payment_info', viewPayload.value]], 'pending payment retains private order snapshot after cart clears');
+  checkDeep(payments, [['add_payment_info', viewPayload.value], ['add_shipping_info', viewPayload.value]],
+    'pending payment and delivery retain private order snapshot after cart clears');
 
   const shop = page();
   const hits = [];

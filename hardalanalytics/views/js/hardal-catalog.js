@@ -53,7 +53,7 @@
     var list = config.list;
     var initial = (config.events || []).find(function (e) { return e.name === 'view_item_list'; });
     var payload = initial && initial.payload;
-    var signature = '';
+    var signature;
     var revision = 0;
     var selected = '';
     var viewRevision = 0;
@@ -95,7 +95,7 @@
         var pair = found.id + '-' + found.attr;
         if (ids.indexOf(pair) < 0) ids.push(pair);
       }
-      if (!ids.length && !signature && list.products) ids = list.products;
+      if (!ids.length && signature === undefined && list.products) ids = list.products;
       var next = ids.join(',');
       if (signature === next) return;
       signature = next;

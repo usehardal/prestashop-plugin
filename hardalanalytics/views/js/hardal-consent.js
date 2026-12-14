@@ -158,6 +158,7 @@
       }
       http(config.identityUrl, { consent: 'granted' }).then(function (body) {
         if (token !== generation) return;
+        if (body && body.ok === false && !body.error) return;
         if (!body || !body.ok || !body.userId || getHrd() !== hrd || readConsent(hrd) !== 'granted') {
           retry();
           return;
@@ -180,6 +181,10 @@
       var hrd = getHrd();
       if (!hrd || typeof hrd.track !== 'function') return null;
       if (observed !== hrd && typeof hrd.consent === 'function') {
+        if (pending === 'granted' && readConsent(hrd) === 'denied') {
+          decision = 'denied';
+          pending = null;
+        }
         observed = hrd;
         var original = hrd.consent;
         hrd.consent = function (state) {
@@ -235,6 +240,21 @@
       return true;
     }
 
+    function resume(changed) {
+      if (changed) {
+        invalidate();
+        var hrd = getHrd();
+        var choice = decision;
+        // Virgo clears userId synchronously on denial.
+        if (hrd && typeof hrd.consent === 'function') hrd.consent('denied');
+        decision = pending = choice;
+      }
+      if (active && !changed) return;
+      active = true;
+      polling = false;
+      poll();
+    }
+
     function signal(event) { consent(event.detail); }
     [win, win.document].forEach(function (target) {
       if (!target || !target.addEventListener) return;
@@ -251,13 +271,11 @@
           var live = source && (source.get || typeof source.value === 'function');
           decision = pending = live ? savedConsent(win) || 'denied' : 'denied';
           if (loading) loading.setAttribute('data-consent', decision);
-          active = true;
-          polling = false;
-          poll();
+          if (decision === 'denied') resume(false);
         }
       });
     }
-    return { tracker, consent, prepare, boot: function (settings) { config = settings; poll(); } };
+    return { tracker, consent, prepare, resume, boot: function (settings) { config = settings; poll(); } };
   }
   return { loadTracker, bridge, normalizeConsent, readConsent, accountPayload, nonEmptyTraits };
 }));

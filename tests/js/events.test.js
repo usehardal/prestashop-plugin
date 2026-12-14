@@ -515,6 +515,7 @@ async function main() {
   check(stalled.pending().length <= 100, 'unavailable tracker backlog is bounded');
   updateCart({ reason: deletion, resp: { ok: true } });
   checkDeep(requests, [1, 3, 4, 4], 'duplicate deletion has no delta');
+  await require('./round-four.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload, hatEvent });
   await require('./round-three.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload, hatEvent });
   await require('./privacy.cjs')({ hardal, check, checkDeep, fakeWindow });
   await require('./recovery.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload });

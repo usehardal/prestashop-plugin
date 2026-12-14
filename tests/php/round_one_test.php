@@ -22,6 +22,7 @@ check_eq($module->buildAddToCartPayload(3, 0, 2, 3, 6)['value'], 30, 'customizat
 check($module->buildAddToCartPayload(3, 0, 1, 1, 7) === null, 'unknown customization rejected');
 Configuration::$prices = false;
 check($module->buildCartSnapshot() === null, 'group price restriction blocks cart');
+check(!isset($module->cartQuantities()[0]['price_tax_excl']), 'restricted baseline omits price');
 Configuration::$prices = true;
 $order = new Order(1);
 $order->products = [[
@@ -78,9 +79,11 @@ $_SERVER['HTTP_X_HARDAL_TOKEN'] = hardalRequest($module, 'Authevent', [
     'bootstrap' => '1', 'scope_id' => $module->trackingScope(),
 ])['token'];
 $quantities = hardalRequest($module, 'Snapshot', ['scope' => 'quantities']);
-check_eq($quantities['products'], [[
+check_eq($quantities['products'][0]['name'], 'Hat', 'private baseline keeps customization name');
+check_eq($quantities['products'][0]['price_tax_excl'], 12, 'private baseline keeps customization price');
+check_eq(array_intersect_key($quantities['products'][0], array_flip(['id_product', 'id_product_attribute', 'id_customization', 'quantity'])), [
     'id_product' => 3, 'id_product_attribute' => 0, 'id_customization' => 11, 'quantity' => 4,
-]], 'restore endpoint returns only line identifiers and quantities');
+], 'restore endpoint preserves exact customized line and quantity');
 $cartBody = hardalRequest($module, 'Snapshot', ['scope' => 'cart']);
 check_eq($cartBody['cartId'], 1, 'private cart snapshot includes checkout identity');
 $params = ['id_product' => '3', 'id_customization' => '11', 'quantity' => '2'];

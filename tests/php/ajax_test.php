@@ -1,6 +1,9 @@
 <?php
 
 $module = configuredModule();
+$module->context->cookie->session_id = 'first';
+$module->context->currency->iso_code = 'KWD';
+$module->context->currency->precision = 3;
 $module->context->customer->id = 7;
 $module->context->customer->logged = true;
 $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
@@ -13,6 +16,10 @@ check_eq(hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => 
 $_SERVER['HTTP_SEC_FETCH_SITE'] = 'same-origin';
 check_eq(hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => 'old']), ['ok' => false], 'stale cached tenant cannot bootstrap');
 $bootstrap = hardalRequest($module, 'Authevent', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()]);
+check_eq($module->context->cookie->writes, 0, 'bootstrap never writes storefront cookie');
+check_eq([$bootstrap['currency'], $bootstrap['precision']], ['KWD', 3], 'private currency and precision');
+$module->context->currency->iso_code = 'EUR';
+$module->context->currency->precision = 2;
 check(!empty($bootstrap['token']), 'private token bootstrap');
 $params = ['bootstrap' => '1', 'scope_id' => $module->trackingScope()];
 check(strlen($bootstrap['owner']) === 64 && hardalRequest($module, 'Authevent', $params)['owner'] === $bootstrap['owner'], 'stable opaque owner');
@@ -75,6 +82,11 @@ check(!hardalRequest($module, 'Authevent', $ack)['ok'], 'foreign receipt owner r
 $module->context->customer->id = 7;
 check(hardalRequest($module, 'Authevent', $ack)['ok'] && hardalRequest($module, 'Authevent', $ack)['ok'], 'refund acknowledgement idempotent');
 check_eq($module->claimDeliveries()['events'], [], 'acknowledged refund gone');
+$module->hookActionObjectOrderSlipAddAfter(['object' => new OrderSlip(19)]);
+$module->hookActionObjectOrderSlipAddAfter(['object' => new OrderSlip(20)]);
+$partial = $module->claimDeliveries()['events'];
+check_eq(array_column(array_column($partial, 'payload'), 'value'), [6], 'partial slip sums tax excluded details without shipping-only credit');
+$module->acknowledgeDelivery($partial[0]['id'], $partial[0]['receipt']);
 for ($id = 100; $id < 110; ++$id) {
     $module->hookActionObjectOrderSlipAddAfter(['object' => (object) ['id' => $id, 'id_order' => 1]]);
 }
@@ -83,24 +95,44 @@ $module->claimDeliveries();
 check_eq($module->claimDeliveries()['events'][0]['name'], 'refund', 'ten invalid slips cannot starve newer refunds');
 
 $module = configuredModule();
+$module = new class extends Hardalanalytics {
+    public $headers = [];
+    protected function sendAnalyticsCookie($header)
+    {
+        $this->headers[] = $header;
+    }
+};
 $order = new Order(1);
+$module->context->cart->id = 13;
+$module->context->customer->id = 7;
+$module->context->cookie->id_guest = 99;
+$params = ['bootstrap' => '1', 'scope_id' => $module->trackingScope()];
+$guest = hardalRequest($module, 'Authevent', $params);
+check(strpos($module->headers[0], 'Path=/; Secure; HttpOnly; SameSite=Lax') !== false, 'dedicated secure browser handle');
+$module->context->cart->id = 14;
+check(hardalRequest($module, 'Authevent', $params)['owner'] !== $guest['owner'], 'guest replay isolated by cart');
+$module->context->cart->id = 13;
 Tools::$values = ['key' => 'fixture', 'id_cart' => 13];
 $module->hookDisplayOrderConfirmation(['order' => $order]);
-$handle = Cookie::$saved;
-Cookie::$expires = 1;
-$writes = Cookie::$writes;
+$handle = $_COOKIE;
+$writes = count($module->headers);
 $module->hookDisplayOrderConfirmation(['order' => $order]);
-check(Cookie::$writes > $writes && Cookie::$expires >= time() + 86390 && $handle === Cookie::$saved, 'guest handle persists with renewed expiry');
+check(count($module->headers) > $writes && strpos(end($module->headers), 'Max-Age=86400') !== false
+    && $handle === $_COOKIE, 'guest handle persists with renewed expiry');
+$module->context->customer->id = 0;
+$module->context->cart->id = 0;
 $module->context->cookie = new HardalTestCookie();
 $module = new Hardalanalytics();
+check_eq(hardalRequest($module, 'Authevent', $params)['owner'], $guest['owner'], 'guest confirmation recovers verified checkout cart after logout');
 $purchase = hardalRequest($module, 'Authevent', [])['events'];
 check(count($purchase) === 1 && $purchase[0]['name'] === 'purchase', 'confirmation persists once before bootstrap');
 $ack = ['received' => '1', 'id' => $purchase[0]['id'], 'receipt' => $purchase[0]['receipt']];
 check(hardalRequest($module, 'Authevent', $ack)['ok'], 'purchase acknowledged off confirmation');
 check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'receipt updates server history after guest logout');
+check_eq($db->rows[$purchase[0]['id']]['expires'], 4294967295, 'retained purchase outside expiry scan');
 $db->rows[$purchase[0]['id']]['expires'] = time() - 1;
 $module->context->cookie = new HardalTestCookie();
-Cookie::$saved = '';
+$_COOKIE = [];
 $_SESSION = [];
 $module = new Hardalanalytics();
 Tools::$values = ['key' => 'fixture', 'id_cart' => 13];

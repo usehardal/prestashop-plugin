@@ -15,19 +15,30 @@ module.exports = async function ({ hardal, check, checkDeep, fakeWindow, hatEven
   win.prestashop = { cart: { products: [] }, on: win.addEventListener };
   const config = { ...listingConfig, list: { ...listingConfig.list, map: { '3:0': 0 } }, scope: 'shop', snapshotUrl: '/snapshot', currency: 'EUR' };
   let finish;
+  let clicked = false;
   const pending = new Promise(resolve => { finish = resolve; });
-  const api = browser(hardal, win, { http: (url, data) => data && data.scope === 'quantities' ? Promise.resolve({ ok: true, products: [] }) : pending });
+  const api = browser(hardal, win, { http: (url, data) => {
+    if (data && data.scope === 'quantities') return Promise.resolve({ ok: true, products: [] });
+    if (data && data.scope === 'cart' && !clicked) return Promise.resolve({ ok: true, cartId: 1, payload: viewPayload });
+    return pending;
+  } });
   api.boot(config);
   await settle();
+  listeners.updateCart(hatEvent('add-to-cart', 1, 1));
+  listeners.updateCart(hatEvent('add-to-cart', 1, 1));
+  listeners.change({ target: { labels: [{ textContent: 'Card' }], getAttribute: () => 'payment-option' } });
+  await settle();
+  clicked = true;
   listeners.click({ target: { tagName: 'A', dataset: { idProduct: 3 } } });
-  listeners.updateCart(hatEvent('add-to-cart', 1, 1));
-  listeners.updateCart(hatEvent('add-to-cart', 1, 1));
   listeners.click({ target: { closest: s => s.includes('checkout') ? {} : null } });
+  await Promise.resolve();
   const restore = listeners.pageshow;
   listeners.pagehide({ persisted: true });
+  const buffer = JSON.parse(win.sessionStorage.getItem('hardalanalytics:pending:shop'));
+  check(buffer.entries.some(e => e.name === 'begin_checkout' && e.payload), 'checkout click transfers original snapshot');
   win.hrd = { track: (name, payload) => tracked.push([name, payload]) };
   const snapshot = async () => ({ ok: true, payload: viewPayload });
-  const next = { ready: true, scope: 'shop', page: 'order', snapshotUrl: '/snapshot' };
+  const next = { ready: true, scope: 'shop', page: 'index', snapshotUrl: '/snapshot' };
   const second = fakeWindow();
   Object.assign(second, { localStorage: win.localStorage, sessionStorage: win.sessionStorage, hrd: win.hrd });
   browser(hardal, second, { http: snapshot }).boot(next);
@@ -160,17 +171,17 @@ async function themeChecks({ hardal, check, checkDeep, fakeWindow, viewPayload, 
     observe() {}
     unobserve() {}
   };
-  win.prestashop = { on: win.document.addEventListener, currency: { iso_code: 'KWD', precision: 3 },
+  win.prestashop = { on: win.document.addEventListener, currency: { iso_code: 'KWD' },
     cart: hatEvent('add-to-cart', 1, 1).reason.cart };
   const requests = [];
-  hardal.createBrowserApi(win, {
-    http: async (url, data) => {
-      if (data && data.scope === 'quantities') return { ok: true, products: [{ id_product: 3, quantity: 1 }] };
-      requests.push(url);
-      if (url.includes('quantity=')) throw new Error('offline');
-      return { ok: true, payload: viewPayload };
-    },
-  }).boot({ ready: true, snapshotUrl: '/snapshot' });
+  const http = async (url, data) => {
+    if (data && data.scope === 'quantities') return { ok: true, products: [{ id_product: 3, quantity: 1 }] };
+    requests.push(url);
+    if (url.includes('quantity=')) throw new Error('offline');
+    return { ok: true, payload: viewPayload };
+  };
+  http.bootstrap = async () => ({ owner: 'shop', currency: 'KWD', precision: 3 });
+  hardal.createBrowserApi(win, { http }).boot({ ready: true, snapshotUrl: '/snapshot' });
   if (visible) {
     visible([{ isIntersecting: false, target: offer }]);
     visible([{ isIntersecting: true, target: offer }]);
@@ -235,15 +246,24 @@ async function orderChecks({ hardal, check, checkDeep, fakeWindow, viewPayload }
 
   const bus = {};
   const results = [];
+  const list = { products: ['1-0'] };
+  const impressions = [];
+  win.hrd.track = (name, data) => impressions.push([name, data.items[0].item_id, data.items[0].index]);
   win.prestashop = { on(name, fn) { bus[name] = fn; } };
   let id = 1;
-  win.document.querySelectorAll = () => [{ dataset: { idProduct: id } }];
+  win.document.querySelectorAll = () => id ? [{ dataset: { idProduct: id } }] : [];
   hardal.createBrowserApi(win, { http: url => url === '/snapshot' ? Promise.resolve({ ok: true, products: [] }) : new Promise(resolve => results.push(resolve)) })
-    .boot({ ready: true, list: {}, snapshotUrl: '/snapshot' });
+    .boot({ ready: true, list, snapshotUrl: '/snapshot' });
   id = 2;
   bus.updateProductList();
-  results[1]({ ok: true, payload: { items: [{ item_id: '2' }] } });
+  results[1]({ ok: true, payload: { items: [{ item_id: '2', index: 2 }] } });
   results[0]({ ok: true, payload: { items: [{ item_id: '1' }] } });
   await settle();
-  check(tracked.filter(name => name === 'view_item_list').length === 1, 'stale listing response cannot replace a newer list');
+  checkDeep(list.map, { '2:0': 0 }, 'selection uses compact payload offset');
+  bus.clickQuickView({ idProduct: 2 });
+  checkDeep(impressions, [['view_item_list', '2', 2], ['select_item', '2', 2]], 'only newest listing and original position selected');
+  id = 0;
+  bus.updateProductList();
+  bus.updateProductList();
+  check(results.length === 2 && !Object.keys(list.map).length, 'repeated empty listings stay empty');
 }

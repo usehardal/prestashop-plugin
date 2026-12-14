@@ -7,7 +7,7 @@
       window.HardalDelivery, window.HardalCatalog).createBrowserApi(window);
   }
 }(function (cart, identity, delivery, catalog) {
-  function browserHttp(win, config) {
+  function browserHttp(win, config, refreshed) {
     var token;
     function post(url, data, csrf) {
       var timeout = typeof AbortSignal !== 'undefined' && AbortSignal.timeout;
@@ -31,6 +31,7 @@
       if (!token) {
         var pending = post(config.authUrl, { bootstrap: '1', scope_id: config.scope }).then(function (body) {
           if (!body.token) throw new Error('token');
+          if (pending === token) refreshed(body);
           return body;
         }).catch(function (error) {
           if (token === pending) token = null;
@@ -51,6 +52,11 @@
         if (!retried && body && body.error === 'token') {
           if (token === current) token = null;
           return request(url, data, true);
+        }
+        if (token !== current) {
+          return Promise.all([current, token]).then(function (sessions) {
+            return sessions[1] && sessions[0].owner === sessions[1].owner ? body : { ok: false, denied: true };
+          });
         }
         return body;
       });
@@ -116,9 +122,10 @@
 
     function claim(attempt, receipt) {
       if (!navigation.active()) return;
+      var generation = navigation.generation();
       var started = Date.now();
       http(config.authUrl, receipt ? { resume: receipt } : {}).then(function (body) {
-        if (!navigation.active()) return;
+        if (!navigation.active() || generation !== navigation.generation()) return;
         if (body && body.error === 'token') return;
         if (!body || !body.ok) throw new Error('claim');
         (body.events || []).forEach(function (entry) {
@@ -176,6 +183,7 @@
       if (job.line) {
         return cart.requestSnapshot(config.snapshotUrl, job.line, http).then(function (payload) {
           if (job.update && !job.update()) return null;
+          if (job.name === 'remove_from_cart' && job.line.fallback) return job.line.fallback;
           if (!job.list) return payload;
           return { item_list_id: job.list.item_list_id, item_list_name: job.list.item_list_name,
             items: [Object.assign({}, payload.items[0], { index: job.list.index })] };
@@ -185,14 +193,16 @@
           throw error;
         });
       }
+      var version = cartVersion;
+      job.current = function () { return version === cartVersion; };
       if (lastCart && (job.extra || job.name === 'begin_checkout')) {
         job.cartId = lastCart.cartId;
         job.payload = checkoutPayload(lastCart.payload, job.extra);
       }
-      var version = cartVersion;
       return http(config.snapshotUrl, { scope: 'cart' }).then(function (body) {
         if (!body || !body.ok || !cart.isTrackablePayload(body.payload)) return null;
-        if (version === cartVersion && navigation.active()) lastCart = body;
+        if (!job.current() || !navigation.active()) return null;
+        lastCart = body;
         job.cartId = body.cartId;
         var result = checkoutPayload(body.payload, job.extra);
         if (job.name === 'view_cart') delete result.coupon;
@@ -208,19 +218,22 @@
     function boot(settings) {
       if (config || !settings || !settings.ready) return false;
       config = settings;
-      http = options.http || browserHttp(win, config);
+      http = options.http || browserHttp(win, config, function (session) { navigation.refresh(session); });
       pages = delivery.pageGuard(win, config);
       if (identity.loadTracker(win, config, bridge) === false) return true;
       bridge.boot(config);
-      win.addEventListener('pageshow', function (event) {
-        if (event.persisted) {
+      navigation = delivery.navigation(win, config, queue, run, send, claim, http.bootstrap, function (changed) {
+        if (changed) {
           invalidateCart();
           checkoutStarted = false;
           labels = {};
           pending = {};
         }
+        bridge.resume(changed);
       });
-      navigation = delivery.navigation(win, config, queue, run, send, claim, http.bootstrap);
+      win.addEventListener('pageshow', function (event) {
+        if (event.persisted) invalidateCart();
+      });
       navigation.resume(function () {
         if (config.page === 'order' && !checkoutStarted) navigation.start({ name: 'begin_checkout' });
       });
@@ -266,8 +279,10 @@
       function shipping() {
         carrier(doc.querySelector('input[name^="delivery_option"]:checked'));
       }
-      function payment() {
-        checkout('add_payment_info', 'payment_type', checkedLabel(doc, 'input[name="payment-option"]:checked'));
+      function payment(input) {
+        input = input || doc.querySelector('input[name="payment-option"]:checked');
+        if (input) checkout('add_payment_info', 'payment_type', labelText(doc, input),
+          input.id || (input.dataset && input.dataset.moduleName) || input.value);
       }
       if (doc && doc.addEventListener) {
         doc.addEventListener('click', function (event) {
@@ -287,7 +302,7 @@
           if (!input || !input.getAttribute) return;
           var name = input.getAttribute('name') || '';
           if (name.indexOf('delivery_option') === 0) carrier(input);
-          if (name === 'payment-option') checkout('add_payment_info', 'payment_type', labelText(doc, input));
+          if (name === 'payment-option') payment(input);
         });
         doc.addEventListener('submit', function (event) {
           if (event.target.id === 'js-delivery') shipping();
@@ -298,7 +313,7 @@
         ps.on('cookieConsent', bridge.consent);
         ps.on('updateConsent', bridge.consent);
         ps.on('updatedDeliveryForm', shipping);
-        ps.on('termsUpdated', payment);
+        ps.on('termsUpdated', function () { payment(); });
       });
     }
 
@@ -351,13 +366,6 @@
     }
     var text = label && (label.textContent || label.innerText) ? (label.textContent || label.innerText) : '';
     return String(text).replace(/\s+/g, ' ').trim();
-  }
-
-  function checkedLabel(doc, selector) {
-    if (!doc || typeof doc.querySelector !== 'function') {
-      return '';
-    }
-    return labelText(doc, doc.querySelector(selector));
   }
 
   return Object.assign({ createBrowserApi, checkoutPayload }, cart, identity, delivery, catalog);

@@ -55,6 +55,8 @@
   function createQueue(options) {
     var items = [];
     var jobs = new Set();
+    var owner;
+    var paused = false;
     var waiting = false;
     var attempts = 0;
     var schedule = options.schedule || setTimeout;
@@ -112,7 +114,7 @@
     }
 
     function pump() {
-      if (waiting || !items.length) return;
+      if (paused || waiting || !items.length) return;
       items = items.filter(function (entry) {
         if (entry.inFlight || entry.until > Date.now()) return true;
         release(entry);
@@ -138,9 +140,22 @@
 
     return {
       jobs, reserve, release, pump,
+      pause: function () { paused = true; },
+      resume: function (fingerprint) {
+        owner = fingerprint;
+        function keep(entry) {
+          if (entry.owner !== undefined && entry.owner !== owner) return false;
+          entry.owner = owner;
+          return true;
+        }
+        items = items.filter(keep);
+        jobs.forEach(function (job) { if (!keep(job)) jobs.delete(job); });
+        paused = false;
+        pump();
+      },
       enqueue: function (name, payload, meta) {
         var entry = Object.assign({ until: Date.now() + REPLAY_MS, failures: 0 }, meta,
-          { name: name, payload: payload, inFlight: false });
+          { name: name, payload: payload, owner: owner, inFlight: false });
         if (!reserve(entry)) return false;
         items.push(entry);
         pump();
@@ -151,15 +166,17 @@
     };
   }
 
-  function navigation(win, config, queue, run, send, reclaim, bootstrap) {
+  function navigation(win, config, queue, run, send, reclaim, bootstrap, resumeIdentity) {
     var key = 'hardalanalytics:pending:' + config.scope;
     var jobs = queue.jobs;
     var hidden = false;
     var owner;
     var generation = 0;
+    var restored = false;
     function start(job) {
       if (hidden || !queue.reserve(job)) return;
       if (!job.until) job.until = Date.now() + REPLAY_MS;
+      job.owner = owner;
       jobs.add(job);
       function fail() {
         if (jobs.delete(job)) queue.release(job);
@@ -180,10 +197,13 @@
     function resume(ready, attempt) {
       attempt = attempt || 0;
       hidden = false;
+      restored = false;
       var current = ++generation;
       function complete(session) {
         if (hidden || current !== generation) return;
-        restore(session && session.owner);
+        setSession(session);
+        restore();
+        restored = true;
         if (ready) ready();
       }
       if (!bootstrap) return complete();
@@ -194,16 +214,24 @@
         }, SLOW_MS);
       });
     }
-    function restore(fingerprint) {
-      owner = typeof fingerprint === 'string' ? fingerprint : '';
-      queue.pump();
+    function setSession(session) {
+      if (session && session.currency) {
+        config.currency = session.currency;
+        config.precision = session.precision;
+      }
+      var fingerprint = session && session.owner;
+      resumeIdentity(!!owner && owner !== fingerprint);
+      owner = fingerprint;
+      queue.resume(owner);
+    }
+    function restore() {
       var raw = storage(win, 'sessionStorage', key);
       if (!raw || !storage(win, 'sessionStorage', key, '')) return;
       try {
         var saved = JSON.parse(raw);
         if (!owner || owner !== saved.owner || !(saved.until > Date.now()) || !Array.isArray(saved.entries)) return;
         saved.entries.slice(0, LIMIT).forEach(function (entry) {
-          if (entry.until <= Date.now()) return;
+          if (entry.until <= Date.now() || entry.name === 'view_cart') return;
           if (entry.receipt) reclaim(0, entry.receipt);
           else if (entry.payload) send(entry.name, entry.payload, entry);
           // Without an original snapshot only checkout arrival can establish the cart.
@@ -217,24 +245,37 @@
       win.addEventListener('pagehide', function () {
         hidden = true;
         generation++;
+        queue.pause();
+        if (!owner || !restored) {
+          if (!owner && bootstrap) {
+            queue.drain();
+            jobs.clear();
+          }
+          return;
+        }
         var entries = queue.pending().concat(Array.from(jobs)).filter(function (entry) {
-          return !entry.inFlight && (entry.payload || !entry.current || entry.current());
+          if (entry.inFlight || entry.name === 'view_cart') return false;
+          return !jobs.has(entry) || !entry.current || entry.current();
         }).map(function (entry) {
           return entry.receipt ? { receipt: entry.receipt } : entry;
         });
         if (storage(win, 'sessionStorage', key, JSON.stringify({
-          owner: owner, until: Date.now() + REPLAY_MS, entries: owner ? entries : [],
+          owner: owner, until: Date.now() + REPLAY_MS, entries: entries,
         }))) {
           queue.drain();
           jobs.clear();
-          owner = null;
+          restored = false;
         }
       });
       win.addEventListener('pageshow', function (event) {
         if (event.persisted) resume();
       });
     }
-    return { start, resume, active: function () { return !hidden; } };
+    return {
+      start, resume, active: function () { return !hidden; },
+      generation: function () { return generation; },
+      refresh: function (session) { if (restored && !hidden) setSession(session); },
+    };
   }
 
   // Store one fingerprint per page event, never the search term or cart.

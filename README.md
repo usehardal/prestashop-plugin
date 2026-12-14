@@ -75,17 +75,19 @@ Commerce and account events wait for the tracker. The module applies pending ana
 | `quantity` | Integer |
 | `index` | Position on list events |
 
-`add_to_cart` and `remove_from_cart` ask the shop for a fresh tax-excluded price (`module/hardalanalytics/snapshot`). If that request fails, the module uses a tax-excluded price already on the cart update and otherwise sends nothing.
+The private cart baseline retains line quantities and permitted tax-excluded prices, including customizations. Removals use the pre-change unit price when available. Additions use a fresh price from `module/hardalanalytics/snapshot` with a tax-excluded cart price as a fallback. The module skips ambiguous quantity changes and respects explicit price denials.
 
 ## Purchase deduplication
 
-The confirmation hook checks the cart, key, shop and signed-in customer and saves the order ID before the browser starts. The order key stays out of module storage and AJAX requests. Guest recovery uses a random handle in a separate secure PrestaShop cookie for 24 hours. Shop, tenant and source scope both the server and browser purchase guards.
+The confirmation hook checks the cart, key, shop and signed-in customer and saves the order ID before the browser starts. The order key stays out of module storage and AJAX requests. Guest recovery uses a random handle in a dedicated 24-hour analytics cookie with Secure, HttpOnly and SameSite=Lax. The verified confirmation hook binds the guest handle to the checkout cart so shipping and payment events can follow the guest through logout. Shop, tenant and source scope both the server and browser purchase guards.
 
 On order confirmation, the module preserves form actions that submit to the current URL, then uses `history.replaceState` before loading the tracker to remove `key`, `id_cart`, `secure_key`, `token` and other sensitive query fields. This keeps them out of tracker URLs and the next page’s referrer. Reloading the cleaned URL triggers PrestaShop’s normal redirect for a confirmation without a key. The server has already recorded the purchase for delivery, and the purchase guards prevent duplicate tracking. If the browser blocks the URL change, the module skips tracker loading on that page and can recover the purchase on a later visit.
 
 ## Delivery and caching
 
-Cacheable HTML carries public configuration and catalog IDs. Prices, cart contents, order data and identity come from private, no-store POST requests. The same-origin bootstrap returns a shop and destination-scoped token and an opaque owner fingerprint. A random value in the PrestaShop session cookie distinguishes sessions. Tab replay requires a matching fingerprint on the next bootstrap. See [local Postman examples](postman/prestashop.postman_collection.json). Keep the three module routes out of shared caches. Keep full-page caches separate by shop, page and language.
+Cacheable HTML carries public configuration and catalog IDs. Prices, cart contents, order data and identity come from private, no-store POST requests. The same-origin bootstrap returns a shop and destination-scoped token and an opaque owner fingerprint. The bootstrap also returns the currency code and precision. The replay fingerprint uses the analytics cookie and the authenticated customer session or guest cart. Bootstrap leaves the PrestaShop cookie untouched. Tab replay requires a matching fingerprint on the next bootstrap. See [local Postman examples](postman/prestashop.postman_collection.json). Keep the three module routes out of shared caches. Keep full-page caches separate by shop, page and language.
+
+**Known cache limitation.** Purge full-page caches whenever the tracking domain, tenant or source changes. Until the purge completes, stale HTML can send automatic tracker events to the previous destination before the private bootstrap rejects the old scope.
 
 The module skips tracker loading when a non-confirmation URL or the document referrer contains credentials such as a password reset token, secure key or cart ID. The shop retains the original URL on these pages.
 
@@ -93,7 +95,7 @@ The module skips tracker loading when a non-confirmation URL or the document ref
 
 The private `authevent` endpoint claims up to ten records with 60-second leases. The browser acknowledges the event ID and receipt after tracker acceptance. Navigation can transfer a receipt and renew the lease. A late tracker triggers a fresh claim when the lease expires. An abandoned lease becomes available again on a later visit. Account and wishlist records expire after 30 minutes, unacknowledged purchases after 24 hours and refunds after 90 days. Acknowledged purchases retain a destination-scoped transaction record until uninstall. The module removes expired rows in batches on new writes. Tracker acceptance means local queuing. A downstream network failure can still prevent ingestion.
 
-The tracker flushes accepted events on page exit. The module retries a late tracker every two seconds after the initial fast polling period. Up to 100 unsent events or unresolved actions transfer through tab storage for five minutes on navigation. In-flight tracker calls stay on the sending page. Checkout actions can transfer the last private snapshot from that page while a fresh request is pending. Without a snapshot, a shipping or payment action may be lost on navigation. Denied storage falls back to memory. Navigation is never delayed. A browser closing before handoff, blocked storage or simultaneous tabs can still affect delivery.
+The tracker flushes accepted events on page exit. The module retries a late tracker every two seconds after the initial fast polling period. Cart impressions stay on the original page. Up to 100 other unsent events or unresolved actions transfer through tab storage for five minutes on navigation. In-flight tracker calls stay on the sending page. Checkout actions can transfer the last private snapshot from that page while a fresh request is pending. Without a snapshot, a shipping or payment action may be lost on navigation. Denied storage falls back to memory. Navigation is never delayed. A browser closing before handoff, blocked storage or simultaneous tabs can still affect delivery.
 
 Prices use the active currency precision. When the rule exposes a specific product or gift and its tax-excluded amount, the module discounts eligible items first. Cart-wide reductions and rules with insufficient detail, including combined rules and historical orders without product targets, are allocated proportionally in minor units. A line can split across two unit prices when the reduction is indivisible. Free shipping affects shipping separately. Lists use at most 48 distinct product and combination pairs per snapshot.
 
@@ -113,7 +115,7 @@ The same states are accepted from:
 
 PrestaShop 8 and 9 do not include a cookie banner in core. `psgdpr` records form checkboxes; it does not emit a cookie-consent event. Point the banner you actually use at `HardalPrestashop.consent`.
 
-Only an explicit analytics decision is appropriate. A registration checkbox does not authorize identity. The bridge waits until `hrd.consent` exists, then calls `hrd.consent("granted")` or `hrd.consent("denied")`. It also wraps later calls to `hrd.consent` so a tool that calls the tracker directly is still observed.
+Only an explicit analytics decision is appropriate. A registration checkbox does not authorize identity. On an owner change the bridge clears the previous tracker identity through denial and reapplies the current decision before delivery resumes. The bridge waits until `hrd.consent` exists, then calls `hrd.consent("granted")` or `hrd.consent("denied")`. It also wraps later calls to `hrd.consent` so a tool that calls the tracker directly is still observed.
 
 ## Identify
 

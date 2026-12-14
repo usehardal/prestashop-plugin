@@ -169,10 +169,6 @@
     return null;
   }
 
-  function copyProducts(products) {
-    return products && products.map(function (line) { return Object.assign({}, line); });
-  }
-
   function updatedProducts(event) {
     return cartProducts(event && event.resp && event.resp.cart)
       || cartProducts(event && event.reason && event.reason.cart);
@@ -209,12 +205,15 @@
     if (previous && isFinite(delta) && delta <= 0) return null;
     var quantity = previous && delta > 0 ? delta : Number(reason.quantity);
     if (!(quantity > 0 && isFinite(quantity))) {
-      quantity = adding && !previous && newQty > 0 && isFinite(newQty) ? newQty : 1;
+      if (!adding || newQty !== 1) return null;
+      quantity = 1;
     }
     quantity = Math.round(quantity);
-    product = product || before;
+    product = !adding && before && taxExcludedUnit(before) !== null ? before : product || before;
     var fallback = null;
-    if (product) {
+    if (!adding && before && before.item) {
+      fallback = buildCommercePayload(currency, [Object.assign({}, before.item, { quantity })], null, precision);
+    } else if (product) {
       var unit = taxExcludedUnit(product);
       var name = product.name || product.product_name || '';
       if (unit !== null && name && currency && (product.show_price == null || Number(product.show_price))) {
@@ -223,7 +222,7 @@
           item_name: name,
           price: unit,
           quantity: quantity,
-          item_category: product.category_name || product.category || '',
+          item_category: product.category_name || '',
           item_brand: product.manufacturer_name || product.brand || '',
         };
         var reference = String(product.reference || product.product_reference || '').trim();
@@ -276,7 +275,7 @@
     if (parsed.attributes) full += '&attributes=' + encodeURIComponent(parsed.attributes);
     return Promise.resolve(http(full)).then(function (body) {
       if (body && body.ok && isTrackablePayload(body.payload)) {
-        if (parsed.resolved) parsed.resolved(body.attribute);
+        if (parsed.resolved) parsed.resolved(body.attribute, body.payload.items[0]);
         return body.payload;
       }
       if (isTrackablePayload(body)) {
@@ -288,11 +287,14 @@
     });
   }
 
-  function onUpdateCart(event, config, queue, http, previous) {
+  function onUpdateCart(event, config, queue, http, previous, next) {
     var name = lineAction(event);
     var parsed = name && parseLine(event, config && config.currency, name, previous, config && config.precision);
     if (!name || !parsed) {
       return Promise.resolve(false);
+    }
+    if (next && name === 'add_to_cart') {
+      parsed.resolved = function (attribute, item) { next.item = item; };
     }
     if (queue.line) return queue.line(name, parsed);
     if (config && config.snapshotUrl && typeof http === 'function') {
@@ -325,11 +327,12 @@
         return false;
       }
       // Only private quantities can establish the baseline on a cached page.
-      if (ps.currency && ps.currency.iso_code) {
+      if (!config.currency && ps.currency && ps.currency.iso_code) {
         config.currency = ps.currency.iso_code;
         config.precision = ps.currency.precision;
       }
       var previous;
+      var complete = false;
       var restoring;
       function refresh() {
         if (!config.snapshotUrl) return;
@@ -339,10 +342,16 @@
         }).catch(function () { return null; }).then(function (products) {
           if (restoring !== pending) return;
           restoring = null;
-          var before = previous;
-          previous = products;
-          var seen = new Set();
-          pending.forEach(function (event) { update(event, before, seen); });
+          complete = !!products;
+          previous = products || [];
+          // A refresh can include any prefix of the queued mutations. Never
+          // subtract a later result from the first response for that line.
+          var included = new Set();
+          pending.forEach(function (change) {
+            var line = findCartProduct(products, change.id, change.attr, change.custom);
+            if (change.result === Number(line ? line.quantity : 0)) included.add(change.key);
+          });
+          pending.forEach(function (change) { update(change, included.delete(change.key)); });
         });
       }
       refresh();
@@ -351,10 +360,6 @@
       });
       ps.on('updateCart', function (event) {
         if (queue.changed) queue.changed();
-        if (restoring) restoring.push(event);
-        else update(event);
-      });
-      function update(event, before, seen) {
         if (!event || cartFailed(event.resp)) return;
         var reason = event.reason || {};
         var resp = event.resp || {};
@@ -365,47 +370,31 @@
         var custom = resp.id_customization != null ? resp.id_customization
           : reason.idCustomization || reason.id_customization || 0;
         if (!id) return;
+        var product = findCartProduct(updatedProducts(event), id, attr, custom);
+        var result = resp.quantity != null ? Number(resp.quantity)
+          : product ? Number(product.quantity) : action === 'delete-from-cart' ? 0 : NaN;
+        var change = { id, attr, custom, result, action, reason, resp, key: [id, attr, custom].join(':') };
+        if (restoring) restoring.push(change);
+        else update(change);
+      });
+      function update(change, included) {
+        var { id, attr, custom, result, action, reason, resp } = change;
         var line = findCartProduct(previous, id, attr, custom);
-        // The refresh may already include the first mutation for this line.
-        var baseline = previous;
-        var key = [id, attr, custom].join(':');
-        var result = resp.quantity == null && action === 'delete-from-cart' ? 0 : Number(resp.quantity);
-        if (seen && !seen.has(key) && result === Number(line ? line.quantity : 0)) {
-          var prior = findCartProduct(before, id, attr, custom);
-          baseline = before;
-          if (!before || result === Number(prior ? prior.quantity : 0)
-              || (action !== 'delete-from-cart' && (reason.quantity || reason.downUrl || reason.upUrl))) {
-            baseline = null;
-            if (!action || action === 'update-quantity') action = reason.downUrl ? 'remove-from-cart' : 'add-to-cart';
-            reason = Object.assign({ quantity: 1 }, reason);
-          }
+        var baseline = !included && (complete || line) ? previous : null;
+        if ((!action || action === 'update-quantity') && baseline && isFinite(result)) {
+          action = result > Number(line ? line.quantity : 0) ? 'add-to-cart' : 'remove-from-cart';
         }
-        if (seen) seen.add(key);
-        if ((!action || action === 'update-quantity') && baseline && resp.quantity != null) {
-          line = findCartProduct(baseline, id, attr, custom);
-          action = Number(resp.quantity) > Number(line ? line.quantity : 0) ? 'add-to-cart' : 'remove-from-cart';
-        }
-        event = { resp: resp, reason: Object.assign({}, reason, {
+        var event = { resp: resp, reason: Object.assign({}, reason, {
           idProduct: id, idProductAttribute: attr, idCustomization: custom, linkAction: action,
         }) };
-        onUpdateCart(event, config, queue, http, baseline);
-        line = findCartProduct(previous, id, attr, custom);
-        var products = updatedProducts(event);
-        if (products) {
-          previous = copyProducts(products);
-        } else if (event.reason && event.reason.idProduct != null) {
-          // Hummingbird can emit a raw fetch Response for a deletion.
-          if (line && (action === 'delete-from-cart' || (action === 'remove-from-cart' && !(event.resp && event.resp.quantity)))) {
-            previous.splice(previous.indexOf(line), 1);
-          } else if (event.resp && event.resp.quantity != null) {
-            if (!line) {
-              previous = previous || [];
-              line = { id_product: id, id_product_attribute: attr, id_customization: custom };
-              previous.push(line);
-            }
-            line.quantity = event.resp.quantity;
-          }
-        }
+        var next = Object.assign({}, findCartProduct(updatedProducts(event), id, attr, custom), {
+          id_product: id, id_product_attribute: attr, id_customization: custom, quantity: result,
+        });
+        onUpdateCart(event, config, queue, http, baseline, next);
+        if (!isFinite(result)) return;
+        previous = previous || [];
+        if (line) previous.splice(previous.indexOf(line), 1);
+        if (result > 0 || !complete) previous.push(next);
       }
       cartBound = true;
       return true;

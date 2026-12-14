@@ -86,7 +86,9 @@ check($identity['traits']['city'] === 'Paris', 'identify includes city');
 check($identity['traits']['state'] === 'Île-de-France', 'identify includes state');
 check($identity['traits']['zip'] === '75002', 'identify includes zip');
 check($identity['traits']['country'] === 'FR', 'identify includes country ISO code');
-check(!array_key_exists('phone', []) || $identity['traits']['phone'] !== '', 'phone is not an empty string');
+Address::$fixtures[4]['phone_mobile'] = '';
+$identity = $module->buildIdentity();
+check(!array_key_exists('phone', $identity['traits']), 'both phone fields empty omits phone');
 
 $customer->logged = false;
 check($module->buildIdentity() === null, 'a guest produces no identity payload');
@@ -154,6 +156,7 @@ foreach ([0 => 'SKU-M', 8 => 'SKU-L'] as $requested => $sku) {
 }
 
 $module = configuredModule();
+fillHatProduct();
 $module->context->controller->php_self = 'cart';
 $module->context->cart->products = [[
     'id_product' => 3,
@@ -163,12 +166,13 @@ $module->context->cart->products = [[
     'price_wt' => 12,
     'price_amount' => 12,
     'cart_quantity' => 2,
-    'category' => 'Accessories',
+    'category' => 'accessories',
     'manufacturer_name' => 'Hardal',
 ]];
 $cartConfig = configFromHtml($module->hookDisplayHeader([]));
 check($cartConfig['page'] === 'cart' && !$cartConfig['events'], 'cart HTML requests a private view_cart');
 $snapshot = storefrontSnapshot($module, $cartConfig, 'view_cart');
+check_eq($snapshot['items'][0]['item_category'], 'Accessories', 'localized category replaces cart slug');
 check_eq($snapshot['value'], 20.0, 'view_cart excludes tax');
 
 $module = configuredModule();
@@ -253,7 +257,8 @@ $lazyItems = $module->buildListedProducts('search', 'Search Results', implode(',
 check_eq(array_column($lazyItems, 'item_id'), ['SKU-4', 'SKU-3'], 'lazy products populate view_item_list');
 check_eq(array_column($lazyItems, 'index'), [0, 1], 'lazy products keep their displayed positions');
 check(strpos(json_encode($lazyConfig), 'caps') === false, 'lazy query stays out of config');
-$module->buildListedProducts('search', 'Search Results', '0-0,4-7,3-0', $productKeys);
+$filtered = $module->buildListedProducts('search', 'Search Results', '0-0,4-7,3-0', $productKeys);
+check_eq(array_column($filtered['items'], 'index'), [1, 2], 'filtered list retains displayed positions');
 check_eq($productKeys, ['4:7', '3:0'], 'snapshot keys omit skipped products and preserve combinations');
 
 

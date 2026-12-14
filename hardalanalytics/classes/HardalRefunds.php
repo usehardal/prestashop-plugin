@@ -63,6 +63,12 @@ trait HardalRefunds
             return null;
         }
 
-        return $this->builder($currency)->refund($order->reference, $currency->iso_code, $slip->total_products_tax_excl);
+        $amount = $slip->total_products_tax_excl ?? 0;
+        if (!empty($slip->partial) || (float) $amount <= 0) {
+            $amount = Db::getInstance()->getValue('SELECT SUM(amount_tax_excl) FROM `' . _DB_PREFIX_
+                . 'order_slip_detail` WHERE id_order_slip = ' . (int) $slip->id, false);
+        }
+
+        return $this->builder($currency)->refund($order->reference, $currency->iso_code, (float) $amount);
     }
 }

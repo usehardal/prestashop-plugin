@@ -6,8 +6,6 @@ if (!defined('_PS_VERSION_')) {
 
 trait HardalDelivery
 {
-    private $guestCookie;
-
     private function installDelivery()
     {
         return Db::getInstance()->execute('CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'hardal_delivery` (
@@ -66,38 +64,69 @@ trait HardalDelivery
         return $scope ? hash('sha256', substr($scope, strpos($scope, ':') + 1)) : '';
     }
 
-    private function owner($create = false)
+    protected function sendAnalyticsCookie($header)
+    {
+        if (!headers_sent()) {
+            header($header, false);
+        }
+    }
+
+    private function browserHandle($create, $confirmedCart = 0)
+    {
+        $name = '__Host-hardal_' . (int) $this->context->shop->id;
+        $value = $_COOKIE[$name] ?? '';
+        if (!is_string($value) || !preg_match('/^[a-f0-9]{32}(?:\.[a-f0-9]{64})?$/D', $value)) {
+            if (!$create) {
+                return ['', ''];
+            }
+            $value = bin2hex(random_bytes(16));
+        }
+        $handle = substr($value, 0, 32);
+        if ($confirmedCart) {
+            $value = $handle . '.' . hash_hmac('sha256', (string) $confirmedCart, $handle);
+        }
+        if ($confirmedCart || $value !== ($_COOKIE[$name] ?? '')) {
+            $_COOKIE[$name] = $value;
+            // PHP 7.2 lacks the SameSite options array for setcookie().
+            $this->sendAnalyticsCookie("Set-Cookie: $name=$value; Max-Age=86400; Path=/; Secure; HttpOnly; SameSite=Lax");
+        }
+
+        return [$handle, substr($value, 33) ?: ''];
+    }
+
+    public function replayOwner($scope)
+    {
+        list($handle, $confirmed) = $this->browserHandle(true);
+        $customer = $this->context->customer;
+        if ($customer->isLogged()) {
+            $owner = 'customer:' . (int) $customer->id . ':' . ($this->context->cookie->session_id ?? '');
+        } else {
+            // Confirmation clears guest account and cart fields after the verified hook.
+            $cart = (int) ($this->currentCart()->id ?? 0);
+            $owner = 'guest:' . ($cart ? hash_hmac('sha256', (string) $cart, $handle) : $confirmed);
+        }
+
+        return hash_hmac('sha256', $scope . ':' . $owner, $handle);
+    }
+
+    private function owner($create = false, $confirmedCart = 0)
     {
         $customer = $this->context->customer;
         $shop = (int) $this->context->shop->id;
         if ($customer && $customer->isLogged() && !empty($customer->id)) {
             return hash('sha256', $shop . ':customer:' . (int) $customer->id);
         }
-        // OrderConfirmationController logs guests out after the hook, clearing
-        // the storefront cookie. Keep only a random handle in a separate cookie.
-        if (!$this->guestCookie) {
-            $this->guestCookie = new Cookie('hardal_guest_' . $shop, '', time() + 86400, null, false, true);
-        }
-        $cookie = $this->guestCookie;
-        if ($create) {
-            if (empty($cookie->hardal_browser)) {
-                $cookie->hardal_browser = bin2hex(random_bytes(16));
-            }
-            $cookie->setExpire(time() + 86400);
-            // Cookie::write only persists modified content.
-            $cookie->hardal_refresh = (int) ($cookie->hardal_refresh ?? 0) + 1;
-            $cookie->write();
-        }
+        list($handle) = $this->browserHandle($create, $confirmedCart);
 
-        return empty($cookie->hardal_browser) ? '' : hash('sha256', $shop . ':browser:' . $cookie->hardal_browser);
+        return $handle === '' ? '' : hash('sha256', $shop . ':browser:' . $handle);
     }
 
-    private function remember($kind, $object = 0, $attribute = 0, $identity = null)
+    private function remember($kind, $object = 0, $attribute = 0, $identity = null, $confirmedCart = 0)
     {
         try {
             $destination = $this->destination();
             if ($destination) {
-                $this->insertDelivery($destination, $this->owner(true), $kind, $object, $attribute, $identity);
+                $this->insertDelivery($destination, $this->owner(true, $confirmedCart), $kind, $object, $attribute, $identity);
             }
         } catch (Throwable $error) {
             // A failed analytics write must not interrupt checkout or authentication.
@@ -137,7 +166,8 @@ trait HardalDelivery
         $db = Db::getInstance();
         $where .= " AND event_id = '$id' AND receipt = '$receipt'";
         $table = '`' . _DB_PREFIX_ . 'hardal_delivery`';
-        if (!$db->execute("UPDATE $table SET done = 1 WHERE $where")) {
+        $expiry = self::PURCHASE_EXPIRY;
+        if (!$db->execute("UPDATE $table SET done = 1, expires = IF(kind = 'purchase', $expiry, expires) WHERE $where")) {
             return false;
         }
         $row = $db->getRow("SELECT kind, object_id FROM $table WHERE $where AND done = 1", false);

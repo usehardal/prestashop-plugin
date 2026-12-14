@@ -44,6 +44,7 @@ class Hardalanalytics extends Module
     public const KEY_AUTO = 'HARDALANALYTICS_AUTO_TRACK';
     public const KEY_SPA = 'HARDALANALYTICS_SPA';
     public const KEY_IDENTIFY = 'HARDALANALYTICS_IDENTIFY';
+    private const PURCHASE_EXPIRY = 4294967295; // Maximum unsigned INT, outside the expiry scan.
     public const PURCHASE_COOKIE = 'hardalanalytics_purchases';
     public const PURCHASE_SESSION = 'hardalanalytics_purchases';
 
@@ -228,7 +229,7 @@ class Hardalanalytics extends Module
             && (int) Tools::getValue('id_cart') === (int) $order->id_cart
             && (int) $order->id_shop === (int) $this->context->shop->id
             && (!$this->context->customer->isLogged() || (int) $order->id_customer === (int) $this->context->customer->id)) {
-            $this->remember('purchase', $order->id, 0, $order->id_shop . ':' . trim($order->reference));
+            $this->remember('purchase', $order->id, 0, $order->id_shop . ':' . trim($order->reference), (int) $order->id_cart);
         }
 
         return '';

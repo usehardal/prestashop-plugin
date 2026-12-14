@@ -426,7 +426,7 @@ class Cart
             return $this->wrapping;
         }
 
-        return $scope === self::ONLY_PRODUCTS ? 20 : 20 - $this->discount;
+        return $scope === self::ONLY_PRODUCTS ? 20 : 20 - $this->discount + $this->wrapping;
     }
 
     public $id = 1;
@@ -582,34 +582,10 @@ class Order
     }
 }
 
-class Cookie
-{
-    public static $saved = '';
-    public $hardal_browser;
-    public $hardal_refresh;
-    public static $expires;
-    public static $writes = 0;
-
-    public function setExpire($expires)
-    {
-        self::$expires = $expires;
-    }
-
-    public function __construct($name)
-    {
-        $this->hardal_browser = self::$saved;
-    }
-
-    public function write()
-    {
-        ++self::$writes;
-        self::$saved = $this->hardal_browser;
-    }
-}
-
 class HardalTestCookie
 {
-    public $hardal_session;
+    public $session_id = '';
+    public $id_guest;
     public $hardalanalytics_purchases = '';
     public $writes = 0;
 
@@ -644,7 +620,7 @@ require_once dirname(__DIR__) . '/hardalanalytics/hardalanalytics.php';
 
 function resetHardalState()
 {
-    Cookie::$saved = '';
+    $_COOKIE = [];
     Db::getInstance()->rows = [];
     Configuration::$store = [];
     Tools::$values = [];

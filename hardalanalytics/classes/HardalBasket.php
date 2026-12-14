@@ -23,12 +23,25 @@ trait HardalBasket
         $cart = $this->currentCart();
         $products = [];
         foreach ($cart ? $cart->getProducts() : [] as $line) {
-            $products[] = [
+            $product = [
                 'id_product' => (int) $line['id_product'],
                 'id_product_attribute' => (int) ($line['id_product_attribute'] ?? 0),
                 'id_customization' => (int) ($line['id_customization'] ?? 0),
                 'quantity' => (int) $line['cart_quantity'],
             ];
+            $unit = $this->cartUnitPriceExclTax($line);
+            if ($unit !== null && (!isset($line['show_price']) || $line['show_price'])) {
+                $visible = $this->visibleProduct($product['id_product'], $product['id_product_attribute'], $reference);
+                if ($visible) {
+                    $product += [
+                        'price_tax_excl' => $unit, 'name' => $this->localizedName($visible->name),
+                        'reference' => $reference, 'category_name' => $this->categoryName($visible),
+                        'manufacturer_name' => $line['manufacturer_name'] ?? '',
+                        'attributes_small' => $line['attributes_small'] ?? '',
+                    ];
+                }
+            }
+            $products[] = $product;
         }
 
         return $products;
@@ -62,7 +75,8 @@ trait HardalBasket
             return null;
         }
         $products = $cart->getOrderTotal(false, Cart::ONLY_PRODUCTS);
-        $discount = $products - $cart->getOrderTotal(false, Cart::BOTH_WITHOUT_SHIPPING);
+        $discount = $products + $cart->getOrderTotal(false, Cart::ONLY_WRAPPING)
+            - $cart->getOrderTotal(false, Cart::BOTH_WITHOUT_SHIPPING);
 
         $rules = (array) $cart->getCartRules();
 
@@ -174,7 +188,7 @@ trait HardalBasket
                 'total_price_tax_excl' => $product['total'] ?? null,
                 'price_tax_excl' => $this->cartUnitPriceExclTax($product),
                 'quantity' => isset($product['cart_quantity']) ? $product['cart_quantity'] : (isset($product['quantity']) ? $product['quantity'] : 1),
-                'category_name' => isset($product['category_name']) ? $product['category_name'] : (isset($product['category']) ? $product['category'] : ''),
+                'category_name' => $product['category_name'] ?? '',
                 'manufacturer_name' => isset($product['manufacturer_name']) ? $product['manufacturer_name'] : '',
                 'url' => $this->productUrl($idProduct, $idAttribute),
             ];

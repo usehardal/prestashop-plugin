@@ -16,7 +16,7 @@
   ],
   "item": [
     {
-      "name": "Get storefront token and opaque replay owner",
+      "name": "Get storefront token, replay owner, currency and precision",
       "request": {
         "method": "POST",
         "url": "{{base}}/authevent?ajax=1",
@@ -206,7 +206,7 @@
       }
     },
     {
-      "name": "Cart quantities",
+      "name": "Cart quantities and permitted tax-excluded removal prices",
       "request": {
         "method": "POST",
         "url": "{{base}}/snapshot?ajax=1",

@@ -20,10 +20,11 @@ trait HardalProducts
 
         $rows = [];
         $productKeys = [];
-        foreach ($this->parseProductPairs($encodedPairs) as $pair) {
+        foreach ($this->parseProductPairs($encodedPairs) as $index => $pair) {
             $attribute = $this->resolveAttribute($pair[0], $pair[1], '');
             $row = $this->productRow($pair[0], $attribute, 1);
             if ($row !== null) {
+                $row['index'] = $index;
                 $rows[] = $row;
                 $productKeys[] = $pair[0] . ':' . $pair[1];
             }
@@ -56,12 +57,11 @@ trait HardalProducts
         return $this->builder()->addToCart($this->currencyIso(), $row, (int) $quantity);
     }
 
-    private function productRow($idProduct, $idProductAttribute, $quantity)
+    private function visibleProduct($idProduct, $idProductAttribute, &$reference)
     {
         $idProduct = (int) $idProduct;
         $idProductAttribute = (int) $idProductAttribute;
-        $quantity = (int) $quantity;
-        if (!$this->pricesVisible() || $idProduct < 1 || $quantity < 1 || !class_exists('Product')) {
+        if (!$this->pricesVisible() || $idProduct < 1 || !class_exists('Product')) {
             return null;
         }
 
@@ -88,7 +88,13 @@ trait HardalProducts
             }
         }
 
-        if (!method_exists('Product', 'getPriceStatic')) {
+        return $product;
+    }
+
+    private function productRow($idProduct, $idProductAttribute, $quantity)
+    {
+        $product = $this->visibleProduct($idProduct, $idProductAttribute, $reference);
+        if (!$product || $quantity < 1 || !method_exists('Product', 'getPriceStatic')) {
             return null;
         }
 

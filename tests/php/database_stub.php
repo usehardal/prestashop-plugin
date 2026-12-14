@@ -78,6 +78,9 @@ class Db
                 }
                 if (strpos($set, 'done = 1') !== false) {
                     $row['done'] = 1;
+                    if ($row['kind'] === 'purchase' && strpos($set, "IF(kind = 'purchase', 4294967295, expires)") !== false) {
+                        $row['expires'] = 4294967295;
+                    }
                 }
                 ++$this->affected;
             }
@@ -107,6 +110,15 @@ class Db
         return array_slice($rows, 0, 11);
     }
 
+    public function getValue($sql)
+    {
+        if (strpos($sql, 'SUM(amount_tax_excl) FROM `ps_order_slip_detail` WHERE id_order_slip = 19') !== false) {
+            return array_sum([2.75, 3.25]);
+        }
+
+        return false;
+    }
+
     public function getRow($sql)
     {
         $rows = $this->executeS($sql);
@@ -125,10 +137,16 @@ class OrderSlip
     public $id;
     public $id_order = 1;
     public $total_products_tax_excl = 12.34;
+    public $partial = false;
+    public $shipping_cost_amount = 5;
 
     public function __construct($id)
     {
         $this->id = $id >= 100 ? 0 : $id;
+        if ($id === 19 || $id === 20) {
+            $this->partial = true;
+            $this->total_products_tax_excl = 0;
+        }
     }
 }
 
