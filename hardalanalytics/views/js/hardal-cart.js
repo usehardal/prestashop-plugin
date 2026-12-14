@@ -101,7 +101,7 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     if (shipping && label) label = label.querySelector('.carrier-name, [data-carrier-name], .delivery-option__carrier-name') || label;
     var text = String(label && (label.textContent || label.innerText) || '').replace(/\s+/g, ' ').trim();
     var moduleName = input.dataset && input.dataset.moduleName;
-    var id = shipping ? input.value || input.id : input.id || moduleName || input.value;
+    var id = shipping ? input.value || input.id : (moduleName || '') + ':' + text;
     if (!id || !text) return;
     var entry = shipping
       ? { name: 'add_shipping_info', id: String(id).replace(/,+$/, ''), fields: { shipping_tier: text } }
@@ -144,8 +144,11 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
       choice(selected, true);
     });
     ps.on('updateCart', function (event) {
-      var resp = event && event.resp;
-      if (!event || (resp && (resp.success === false || resp.hasError || (resp.errors && resp.errors.length)))) return;
+      if (!event) return;
+      var resp = event.resp || {};
+      if (resp.success === false || resp.hasError) return;
+      var warning = resp.success === true && typeof resp.errors === 'string';
+      if (!warning && resp.errors && resp.errors.length) return;
       refresh(event);
     });
   });

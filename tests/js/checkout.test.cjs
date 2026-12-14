@@ -78,6 +78,7 @@ test('checkout and cart pages, carrier and payment IDs deduplicate duplicate the
   await flush();
   carrier.value = '4,';
   payment.id = 'payment-option-2';
+  payment.labels[0].textContent = 'Transfer';
   b.doc.emit('change', { target: carrier });
   b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === carrier }] });
   b.doc.emit('change', { target: payment });
@@ -93,4 +94,25 @@ test('checkout and cart pages, carrier and payment IDs deduplicate duplicate the
   assert.deepEqual(repeat.names(), []);
   assert.deepEqual(view.names(), ['view_cart']);
   assert.equal(view.hits[0][1].coupon, undefined);
+});
+
+test('payment follows module and label across option renumbering', async () => {
+  const b = await checkout();
+  const option = { name: 'payment-option', labels: [{ textContent: 'Card' }] };
+  for (const [id, moduleName] of [['1', 'bank'], ['2', 'bank'], ['2', 'wallet']]) {
+    b.doc.emit('change', { target: { ...option, id: 'payment-option-' + id, dataset: { moduleName } } });
+    await flush();
+    assert.equal(b.names().length, moduleName === 'bank' ? 2 : 3);
+  }
+  assert.deepEqual(b.names(), ['begin_checkout', 'add_payment_info', 'add_payment_info']);
+});
+
+test('successful cart update with a stock warning sends the confirmed delta', async () => {
+  const b = browser({ cart: cart(1) });
+  await flush();
+  b.state.cart = cart(2);
+  b.ps.emit('updateCart', { resp: { success: true, errors: 'Low stock', id_product: 3, id_product_attribute: 7, quantity: 2 } });
+  await flush();
+  assert.deepEqual(b.names(), ['add_to_cart']);
+  assert.equal(b.hits[0][1].items[0].quantity, 1);
 });

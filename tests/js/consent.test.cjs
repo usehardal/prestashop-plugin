@@ -123,3 +123,15 @@ test('a successful response without tracker confirmation cannot unlock identity'
   assert.deepEqual(b.requests.filter(r => r.route === 'identity'), []);
   assert.deepEqual(b.identities, []);
 });
+
+test('cache restore applies a saved string denial before resuming', async () => {
+  const b = browser({ signedIn: true, consent: 'granted' });
+  await flush();
+  b.hide(true);
+  b.win.hardalAnalyticsConsent = 'denied';
+  b.show();
+  assert.equal(b.state.status, 'denied');
+  await flush();
+  assert.deepEqual(b.signals, ['granted', 'denied']);
+  assert.equal(b.identities.length, 1);
+});

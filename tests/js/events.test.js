@@ -616,3 +616,17 @@ test('Classic swatch with an explicit resolved combination selects the linked SK
     matches: selector => selector.includes('.color') } });
   assert.equal(b.hits[1][1].items[0].item_id, 'BLUE');
 });
+
+test('late promotions are observed once per element after list updates and DOM insertions', async () => {
+  const promos = [];
+  const b = browser({ promos });
+  await flush();
+  for (const update of [() => b.ps.emit('updateProductList'), () => b.state.mutate()]) {
+    const promo = { dataset: { promotionId: 'Sale' } };
+    promos.push(promo);
+    update();
+    assert.equal(b.state.observed, promo);
+    b.state.intersect(promos.map(target => ({ target, isIntersecting: true })));
+  }
+  assert.deepEqual(b.names(), ['view_promotion', 'view_promotion']);
+});

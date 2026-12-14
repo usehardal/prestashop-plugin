@@ -173,7 +173,7 @@ window.HardalConsent = function (win, config, post, changed) {
     pause: function (restore) {
       active = false;
       version++;
-      if (restore) consent(savedConsent(win, true));
+      if (restore) consent(savedConsent(win));
       recheck = !restore;
     },
     resume: function () {

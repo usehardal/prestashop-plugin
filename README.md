@@ -55,6 +55,7 @@ Purchases include `transaction_id` (order reference), `value`, `currency`, `tax`
 
 - The module does not send `refund` in v1. Credit slips are created in the back office where no tracker runs. Send refunds via the Hardal API.
 - Login, registration and wishlist tracking require success signals on the current page. Standard redirects alone do not trigger them. The module saves no delayed records.
+- If login or registration completes without a page load, Hardal identifies the customer on the next page load, subject to consent and identification settings.
 - Items retain PrestaShop’s discounted unit prices. Cart rules and rounding differences can make the item sum differ from `value`. Rapid changes, split gift lines and overlapping delivery or payment updates can be missed or use stale totals.
 - An email entered as a search term can reach the automatic `page_view` URL even when the module skips `search`. Password pages and recognized credential URLs are excluded. Order confirmation removes the order key and cart ID before tracking, so reloading can redirect.
 - Delivery is best effort. The in-memory queue holds 100 events. Navigation, blockers or network failures can lose events, including purchases already marked as served. Confirmation tracking needs HTTPS and Web Crypto. Restored pages do not detect account switches by fingerprint.

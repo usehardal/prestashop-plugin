@@ -17,7 +17,7 @@ window.HardalCatalog = (function () {
     };
   }
 
-  function promotions(win, send, impressions) {
+  function promotions(win, send, ready, impressions) {
     var selector = '[data-promotion-id]';
     function fields(node) {
       var data = node.dataset;
@@ -37,7 +37,16 @@ window.HardalCatalog = (function () {
           send('view_promotion', fields(entry.target));
         });
       });
-      win.document.querySelectorAll(selector).forEach(function (node) { observer.observe(node); });
+      function scan() {
+        win.document.querySelectorAll(selector).forEach(function (node) {
+          if (!seen.has(node)) observer.observe(node);
+        });
+      }
+      scan();
+      ready(function (ps) { ps.on('updateProductList', scan); });
+      if (win.MutationObserver) {
+        new win.MutationObserver(scan).observe(win.document, { childList: true, subtree: true });
+      }
     }
     return function (target) {
       var offer = target && target.closest && target.closest(selector);
@@ -167,7 +176,7 @@ window.HardalCatalog = (function () {
       ps.on('addToWishlist', wishlist);
       ps.on('addedToWishlist', wishlist);
     });
-    var selectPromotion = promotions(win, send, impressions);
+    var selectPromotion = promotions(win, send, ready, impressions);
     return {
       click: function (target) {
         selectPromotion(target);

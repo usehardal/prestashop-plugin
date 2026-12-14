@@ -97,6 +97,10 @@ function browser(options = {}) {
         removeItem(name) { writes.push(name); store.delete(name); },
       };
     },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe() { state.mutate = this.callback; }
+    },
     IntersectionObserver: class {
       constructor(callback) { state.intersect = callback; }
       observe(node) { state.observed = node; }
