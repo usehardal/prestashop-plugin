@@ -76,3 +76,23 @@ check_eq(array_sum(array_map(function ($item) {
 }, $basket['items'])), 19.997, 'discounted lines reconcile');
 Product::$fixtures[3]['active'] = false;
 check(!$module->buildCartSnapshot(), 'inactive cart products are never priced');
+
+$module = configuredModule();
+$order = new Order(1);
+$order->products[] = ['product_id' => 4, 'product_attribute_id' => 7, 'product_name' => 'Scarf',
+    'unit_price_tax_excl' => 8, 'product_quantity' => 2];
+$order->total_products = 26;
+$order->total_discounts_tax_excl = 11;
+CartRule::$fixtures = [
+    21 => ['code' => 'SAVE', 'reduction_product' => 3],
+    22 => ['gift_product' => 4, 'gift_product_attribute' => 7],
+];
+$order->rules = [
+    ['id_cart_rule' => 21, 'value_tax_excl' => 3],
+    ['id_cart_rule' => 22, 'value_tax_excl' => 8],
+];
+$purchase = $module->purchaseSnapshot($order, 13, 'fixture');
+check_eq(array_column($purchase['items'], 'price'), [7, 0, 8], 'recorded reduction and gift target their order lines');
+check_eq($purchase['value'], 15, 'purchase preserves recorded discount total');
+check_eq($purchase['coupon'], 'SAVE', 'purchase retains voucher code');
+CartRule::$fixtures = [];

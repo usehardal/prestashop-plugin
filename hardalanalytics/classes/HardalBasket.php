@@ -284,11 +284,22 @@ trait HardalBasket
 
         $discount = (float) ($order->total_discounts_tax_excl ?? 0);
         $rules = (array) $order->getCartRules();
-        foreach ($rules as $rule) {
+        foreach ($rules as $index => $rule) {
+            // Order rows record amounts but omit product and gift targeting.
+            if (!empty($rule['id_cart_rule'])) {
+                $target = new CartRule((int) $rule['id_cart_rule']);
+                if ($this->isLoaded($target)) {
+                    foreach (['reduction_product', 'gift_product', 'gift_product_attribute'] as $field) {
+                        $rules[$index][$field] = $target->{$field};
+                    }
+                    if (empty($rule['code'])) {
+                        $rules[$index]['code'] = $target->code;
+                    }
+                }
+            }
             if (!empty($rule['free_shipping'])) {
                 $discount -= $shipping;
                 $shipping = 0;
-                break;
             }
         }
 
@@ -298,11 +309,11 @@ trait HardalBasket
             'discount' => max(0, $discount),
             'tax' => $tax,
             'shipping' => max(0, $shipping),
-            'coupon' => $this->codesFromRules($rules),
+            'coupon' => $this->codesFromRules($rules, false),
         ];
     }
 
-    private function codesFromRules(array $rules)
+    private function codesFromRules(array $rules, $lookup = true)
     {
         $codes = [];
         foreach ($rules as $rule) {
@@ -310,7 +321,7 @@ trait HardalBasket
                 continue;
             }
             $code = trim((string) (isset($rule['code']) ? $rule['code'] : ''));
-            if ($code === '' && !empty($rule['id_cart_rule']) && class_exists('CartRule')) {
+            if ($lookup && $code === '' && !empty($rule['id_cart_rule']) && class_exists('CartRule')) {
                 $cartRule = new CartRule((int) $rule['id_cart_rule']);
                 if (isset($cartRule->code)) {
                     $code = trim((string) $cartRule->code);

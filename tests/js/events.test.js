@@ -342,6 +342,7 @@ test('checkout and cart pages, carrier and payment IDs deduplicate duplicate the
   payment.id = 'payment-option-2';
   b.ps.emit('updatedDeliveryForm');
   b.ps.emit('termsUpdated');
+  await flush();
   assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info', 'add_payment_info', 'add_shipping_info', 'add_payment_info']);
   assert.equal(b.hits[1][1].shipping_tier, 'Fast');
   assert.equal(b.hits[2][1].payment_type, 'Card');
@@ -483,4 +484,130 @@ test('Postman uses private POST requests and every controller inherits no-store 
   assert.deepEqual([...routes].sort(), ['authevent', 'identity', 'snapshot']);
   const controller = readFileSync(__dirname + '/../../hardalanalytics/classes/HardalAjaxController.php', 'utf8');
   assert.match(controller, /header\('Cache-Control: private, no-store/);
+});
+
+test('index.php cart to order starts checkout with a browser Location', async () => {
+  const b = browser({ config: { page: 'order' }, cart: cart(1), path: 'index.php?controller=order',
+    referrer: 'https://shop.example/index.php?controller=cart' });
+  await flush();
+  assert.deepEqual(b.names(), ['begin_checkout']);
+});
+
+test('latest snapshot reconciles both overlapping product changes once', async () => {
+  const first = deferred();
+  let count = 0;
+  const b = browser({ respond: (_, data) => data.scope === 'cart' && ++count === 2 && first.promise });
+  await flush();
+  b.state.cart = { ...cart(2), keys: ['3:7:0', '4:0:0'],
+    payload: { ...payload, items: [product, { ...product, item_id: 'BLUE' }] } };
+  b.ps.emit('updateCart', { resp: { id_product: 3, id_product_attribute: 7, quantity: 1 } });
+  b.ps.emit('updateCart', { resp: { id_product: 4, quantity: 1 } });
+  await flush();
+  first.resolve(cart(1));
+  await flush();
+  assert.deepEqual(b.hits.map(([name, p]) => [name, p.items[0].item_id]), [['add_to_cart', 'RED'], ['add_to_cart', 'BLUE']]);
+});
+
+test('generic CMP acceptance never grants analytics', async () => {
+  const b = browser({ signedIn: true });
+  await flush();
+  b.win.emit('cookieConsent', { detail: { accepted: true } });
+  b.doc.emit('cookieConsent', { detail: true });
+  b.ps.emit('cookieConsent', { consent: granted });
+  b.ps.emit('updateConsent', true);
+  await flush();
+  assert.equal(b.state.status, denied);
+  assert.deepEqual(privateCalls(b), []);
+  b.doc.emit('cookieConsent', { detail: { analytics: true } });
+  await flush();
+  assert.equal(b.identities.length, 1);
+});
+
+test('duplicate grants during settlement and after success share one decision', async () => {
+  const wait = deferred();
+  const b = browser({ ...account, signal: () => wait.promise });
+  await flush();
+  b.consent(true);
+  b.ps.emit('updateConsent', { analytics: true });
+  wait.resolve();
+  await flush();
+  b.consent(granted);
+  await flush();
+  assert.deepEqual(b.signals, [granted]);
+  assert.equal(privateCalls(b).length, 2);
+  assert.equal(b.identities.length, 1);
+});
+
+test('optimistic tracker status cannot authorize identity or claims before success', async () => {
+  for (const success of [true, false]) {
+    const wait = deferred();
+    const b = browser({ ...account, signal: () => wait.promise });
+    await flush();
+    b.timers.shift().fn();
+    await flush();
+    assert.deepEqual(privateCalls(b), []);
+    wait.resolve({ success });
+    await flush();
+    b.timers.shift().fn();
+    await flush();
+    assert.equal(privateCalls(b).length, success ? 2 : 0);
+  }
+});
+
+test('unchanged gift cancels in either direction and ambiguous repricing is skipped', async () => {
+  const split = { ...cart(2), keys: ['3:7:0', '3:7:0'], payload: { ...payload, items: [{ ...product, price: 0 }, product] } };
+  const gift = { ...cart(1), payload: { ...payload, value: 0, items: [split.payload.items[0]] } };
+  const b = browser({ cart: gift });
+  await flush();
+  for (const next of [split, gift, { ...split, payload: { ...payload, items: [product, { ...product, price: 2 }] } }]) {
+    b.state.cart = next;
+    b.ps.emit('updateCart', { resp: { id_product: 3, id_product_attribute: 7, quantity: next.keys.length } });
+    await flush();
+  }
+  assert.deepEqual(b.hits.map(([name, p]) => [name, p.value]), [['add_to_cart', product.price], ['remove_from_cart', product.price]]);
+});
+
+test('delivery and payment refresh merchandise and coupon before sending', async () => {
+  const b = browser({ config: { page: 'order' }, cart: cart(1) });
+  await flush();
+  b.state.inputs['input[name^="delivery_option"]:checked'] = { value: '3,', labels: [{ querySelector: () => ({ textContent: 'Fast' }) }] };
+  b.state.cart = cart(2);
+  b.state.cart.payload.coupon = 'FAST';
+  b.ps.emit('updatedDeliveryForm');
+  await flush();
+  b.state.cart = cart(3);
+  b.doc.emit('change', { target: { name: 'payment-option', id: 'card', labels: [{ textContent: 'Card' }] } });
+  await flush();
+  assert.deepEqual(b.hits.slice(1).map(([name, p]) => [name, p.value, p.coupon]),
+    [['add_shipping_info', 2.47, 'FAST'], ['add_payment_info', cart(3).payload.value, 'SAVE']]);
+});
+
+test('restore inserts once when initial bootstrap finished while hidden', async () => {
+  const b = browser();
+  b.hide(true);
+  await flush();
+  assert.equal(b.scriptsLoaded.length, 0);
+  b.show();
+  await flush();
+  assert.equal(b.scriptsLoaded.length, 1);
+  b.hide(true);
+  b.show();
+  await flush();
+  assert.equal(b.scriptsLoaded.length, 1);
+});
+
+test('image map credentials disable automatic tracking', async () => {
+  const b = browser({ links: [{ tagName: 'AREA', href: 'https://shop.example/reset?token=abc' }] });
+  await flush();
+  assert.equal(b.scriptsLoaded[0].attrs['data-auto-track'], 'false');
+});
+
+test('repeated grant preserves the version of a selection awaiting the tracker', async () => {
+  const b = browser({ config: listing, consent: granted, late: true });
+  await flush();
+  b.doc.emit('click', { target: link });
+  b.consent(granted);
+  b.load();
+  await flush();
+  assert.equal(b.names().filter(name => name === 'select_item').length, 1);
 });

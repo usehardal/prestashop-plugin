@@ -6,20 +6,18 @@ window.HardalConsent = function (win, config, post, changed) {
     if (value === false || value === 'deny' || value === 'rejected' || value === 'reject' || value === 'denied') {
       return 'denied';
     }
-    if (value && typeof value === 'object') {
-      if (value.analytics_storage != null) return normalizeConsent(value.analytics_storage);
-      if (value.analytics != null) return normalizeConsent(value.analytics);
-      if (value.consent != null) {
-        return normalizeConsent(value.consent);
-      }
-      if (value.detail != null) {
-        return normalizeConsent(value.detail);
-      }
-      if (value.accepted != null) {
-        return typeof value.accepted === 'boolean' ? normalizeConsent(value.accepted) : null;
-      }
-    }
     return null;
+  }
+
+  function cmp(value) {
+    if (!value || typeof value !== 'object') return;
+    if (value.analytics_storage != null) return consent(value.analytics_storage);
+    if (value.analytics != null) return consent(value.analytics);
+    return cmp(value.detail || value.consent);
+  }
+
+  function confirmed() {
+    return granted() && successful === version && readConsent(tracker) === 'granted';
   }
 
   function readConsent(hrd) {
@@ -64,10 +62,12 @@ window.HardalConsent = function (win, config, post, changed) {
   var decision = savedConsent(win) || 'denied';
   var version = 1;
   var applied = 0;
+  var successful = 0;
   var requested = 0;
   var tracker;
   var original;
   var active = true;
+  var notified = false;
   var script;
   var inFlight = 0;
 
@@ -76,7 +76,8 @@ window.HardalConsent = function (win, config, post, changed) {
   function consent(value) {
     var next = normalizeConsent(value);
     if (!next) return;
-    if (active && next === decision && !inFlight && readConsent(tracker) === next) return sync();
+    if (!active) notified = true;
+    if (next === decision) return;
     decision = next;
     version++;
     if (script) script.setAttribute('data-consent', decision);
@@ -86,7 +87,6 @@ window.HardalConsent = function (win, config, post, changed) {
   // The tracker may update its own consent from any delayed response.
   // Check both directions, including completions from a previous decision.
   function settled(stamp) {
-    if (stamp !== version && readConsent(tracker) !== decision) applied = 0;
     if (stamp !== version || readConsent(tracker) !== decision) sync();
   }
 
@@ -98,18 +98,22 @@ window.HardalConsent = function (win, config, post, changed) {
       tracker.consent = consent;
     }
     var stamp = version;
-    if (original && (applied !== stamp || (!inFlight && tracker.consentStatus && readConsent(tracker) !== decision))) {
+    if (original && (applied !== stamp || (inFlight !== stamp && tracker.consentStatus && readConsent(tracker) !== decision))) {
+      successful = 0;
       applied = stamp;
-      inFlight++;
+      inFlight = stamp;
       var result;
-      try { result = original(decision); } catch (error) { inFlight--; applied = 0; return; }
+      try { result = original(decision); } catch (error) { inFlight = 0; applied = 0; return; }
       return Promise.resolve(result).then(function (response) {
-        inFlight--;
+        if (stamp === inFlight) inFlight = 0;
         if (stamp !== version) settled(stamp);
-        else if (!tracker.consentStatus || readConsent(tracker) === decision) changed();
+        else if (response && response.success === true && readConsent(tracker) === decision) {
+          successful = stamp;
+          changed();
+        }
         return response;
       }, function () {
-        inFlight--;
+        if (stamp === inFlight) inFlight = 0;
         if (stamp === version) applied = 0;
         else settled(stamp);
       });
@@ -124,11 +128,11 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   function identify() {
-    if (!config.identityUrl || !granted() || requested === version || !tracker ||
-        readConsent(tracker) !== 'granted' || typeof tracker.identify !== 'function') return;
+    if (!config.identityUrl || !confirmed() || requested === version || !tracker ||
+        typeof tracker.identify !== 'function') return;
     var stamp = requested = version;
     post(config.identityUrl, { consent: decision }).then(function (body) {
-      if (stamp !== version || !granted() || !allowed() || !body.ok || !body.userId) return;
+      if (stamp !== version || !confirmed() || !body.ok || !body.userId) return;
       return tracker.identify(String(body.userId), nonEmptyTraits(body.traits));
     }).catch(function () {
       if (stamp === version) requested = 0;
@@ -136,6 +140,7 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   function insert(tag) {
+    if (script) return;
     script = win.document.createElement('script');
     script.async = true;
     ['tenant-id', 'source-id', 'auto-track', 'spa'].forEach(function (name) {
@@ -148,7 +153,7 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   [win, win.document].forEach(function (target) {
-    target.addEventListener('cookieConsent', consent);
+    target.addEventListener('cookieConsent', cmp);
   });
   win.document.addEventListener('change', function (event) {
     if (config.moduleId && event.target.id === 'psgdpr_consent_checkbox_' + config.moduleId) {
@@ -157,12 +162,16 @@ window.HardalConsent = function (win, config, post, changed) {
   });
   return {
     consent, insert, sync, identify, allowed, granted,
-    confirmed: function () { return granted() && readConsent(tracker) === 'granted'; },
+    cmp, confirmed,
     version: function () { return version; },
-    pause: function () { active = false; consent('denied'); },
-    resume: function (stamp) {
+    pause: function () {
+      active = false;
+      consent('denied');
+      notified = false;
+    },
+    resume: function () {
       active = true;
-      if (stamp !== version) return sync();
+      if (notified) return sync();
       var live;
       try { live = typeof win.hardalAnalyticsConsent === 'function' && savedConsent(win); } catch (error) {}
       consent(live || 'denied');

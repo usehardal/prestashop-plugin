@@ -8,6 +8,7 @@ class Db
     public const INSERT_IGNORE = 2;
     public $rows = [];
     public $sql = [];
+    public $failCreate = false;
     private $before;
     private $affected;
     private $nextId = 0;
@@ -55,6 +56,9 @@ class Db
     public function execute($sql)
     {
         $this->sql[] = $sql;
+        if ($this->failCreate && strpos($sql, 'CREATE TABLE IF NOT EXISTS `ps_hardal_refund`') === 0) {
+            throw new RuntimeException('Injected table creation failure');
+        }
         $this->affected = 0;
         if ($sql === 'START TRANSACTION') {
             $this->before = Configuration::$store;

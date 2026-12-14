@@ -55,6 +55,8 @@ A bounded queue holds 100 events in memory and checks for a late tracker every t
 
 ## Known limitations
 
+- Private AJAX requests run PrestaShop’s `FrontController::init()` like other storefront requests. Core may update the storefront cookie or cart during initialization. The module itself writes neither.
+- Events already queued inside the Hardal tracker retain the `userId` captured when queued, even if consent is revoked before the tracker flushes them.
 - Delivery is best effort. Closing a tab during a request, navigating before data resolves, a blocked tracker or a network failure can lose events. Serving a purchase or claiming a record consumes it even if tracking later fails.
 - Refunds and native account or wishlist events need a later signed-in, consented visit. Account and wishlist records expire after 30 minutes. Guest refunds are unsupported.
 - An email address typed as a search term can reach the tracker's automatic `page_view` URL even though the explicit search event is filtered. This is tracker-level behavior.

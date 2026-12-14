@@ -414,3 +414,21 @@ check(strpos($html, 'fixture') === false && strpos($html, 'id_cart') === false
 Shop::$scope = Shop::CONTEXT_ALL;
 check(strpos($module->getContent(), 'Select one shop') !== false, 'configuration requires individual shop context');
 Shop::$scope = Shop::CONTEXT_SHOP;
+
+foreach (['hook', 'table', 'configuration'] as $failure) {
+    $module = resetHardalState();
+    $module->failHook = $failure === 'hook' ? 'actionAuthentication' : null;
+    $db = Db::getInstance();
+    $db->failCreate = $failure === 'table';
+    Configuration::$fail = $failure === 'configuration' ? Hardalanalytics::KEY_IDENTIFY : null;
+    $uninstalls = Module::$uninstalls;
+    $db->sql = [];
+    check($module->install() === false, $failure . ' failure aborts installation');
+    check_eq(Module::$uninstalls, $uninstalls + 1, 'rollback calls parent uninstall');
+    check_eq($module->hooks, [], 'rollback removes registered hooks');
+    check_eq(Configuration::$store, [], 'rollback removes partial configuration');
+    check_eq(end($db->sql), 'DROP TABLE IF EXISTS `ps_hardal_purchase`, `ps_hardal_account`, `ps_hardal_refund`',
+        'rollback drops all module tables');
+    $db->failCreate = false;
+    Configuration::$fail = null;
+}

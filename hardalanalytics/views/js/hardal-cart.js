@@ -1,16 +1,16 @@
 window.HardalCart = function (win, config, snapshot, send, ready, storage, impressions) {
   var doc = win.document;
   var previous;
-  var refreshing = false;
+  var hints = {};
   var revision = 0;
-  var pending = {};
+  var pending = [];
   var choices = {};
   var initial = impressions && (config.page === 'order' || config.page === 'cart');
 
   if (config.page === 'order' && doc.referrer) {
     var referrer = new URL(doc.referrer);
     if (referrer.origin === win.location.origin && referrer.pathname === win.location.pathname &&
-        referrer.searchParams.get('controller') === win.location.searchParams.get('controller')) initial = false;
+        referrer.searchParams.get('controller') === new URL(win.location.href).searchParams.get('controller')) initial = false;
   }
 
   function line(body, key) {
@@ -20,9 +20,7 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
 
   // Theme responses are hints only. Compare the same customized line in two
   // private snapshots and require agreement with the resulting quantity.
-  function mutation(event, before, after) {
-    if (!before || (before.cartId && after.cartId && before.cartId !== after.cartId)) return;
-    if (before.ok && after.ok && before.payload.currency !== after.payload.currency) return;
+  function remember(event) {
     var reason = event.reason || {};
     var resp = event.resp || {};
     var action = reason.linkAction;
@@ -31,6 +29,15 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     var attr = resp.id_product_attribute != null ? resp.id_product_attribute : reason.idProductAttribute || reason.id_product_attribute || 0;
     var custom = resp.id_customization != null ? resp.id_customization : reason.idCustomization || reason.id_customization || 0;
     var key = [id, attr, custom].join(':');
+    hints[key] = { action, reason, resp };
+  }
+
+  function mutation(key, hint, before, after) {
+    if (!before || (before.cartId && after.cartId && before.cartId !== after.cartId)) return;
+    if (before.ok && after.ok && before.payload.currency !== after.payload.currency) return;
+    var action = hint.action;
+    var reason = hint.reason;
+    var resp = hint.resp;
     var old = line(before, key);
     var current = line(after, key);
     var delta = current.quantity - old.quantity;
@@ -50,25 +57,28 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     if (action === 'add-to-cart' && reason.quantity && Number(reason.quantity) !== delta) return;
 
     var source = delta > 0 ? after : before;
-    var remaining = Math.abs(delta);
+    var unchanged = {};
+    (delta > 0 ? old : current).items.forEach(function (item) {
+      unchanged[item.price] = (unchanged[item.price] || 0) + item.quantity;
+    });
     var items = [];
     var value = 0;
+    var units = 0;
     (delta > 0 ? current : old).items.forEach(function (item) {
-      var quantity = Math.min(item.quantity, remaining);
+      var matched = Math.min(item.quantity, unchanged[item.price] || 0);
+      if (matched) unchanged[item.price] -= matched;
+      var quantity = item.quantity - matched;
       if (quantity) items.push(Object.assign({}, item, { quantity }));
-      remaining -= quantity;
+      units += quantity;
       value += item.price * quantity;
     });
+    if (units !== Math.abs(delta)) return;
     send(delta > 0 ? 'add_to_cart' : 'remove_from_cart', {
       currency: source.payload.currency, items, value: Number(value.toFixed(source.precision)),
     });
   }
 
   function checkout(name, id, fields) {
-    if (refreshing || !previous || !previous.ok) {
-      pending[name] = { id, fields };
-      return;
-    }
     var key = name + ':' + previous.cartId;
     if (choices[key] === id || (!choices[key] && storage(key) === id)) return;
     choices[key] = id;
@@ -79,13 +89,16 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   function refresh(event) {
     var stamp = ++revision;
     var before = previous;
-    refreshing = true;
+    if (event) remember(event);
     return snapshot({ scope: 'cart' }).then(function (body) {
       if (stamp !== revision) return;
-      refreshing = false;
+      var changes = hints;
+      hints = {};
+      var selections = pending;
+      pending = [];
       if (!body.ok && !body.empty) { previous = null; return; }
       previous = body;
-      if (event) mutation(event, before, body);
+      Object.keys(changes).forEach(function (key) { mutation(key, changes[key], before, body); });
       if (initial && body.ok) {
         initial = false;
         if (config.page === 'cart') {
@@ -95,10 +108,7 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
         } else checkout('begin_checkout', 'started');
       }
       if (!body.ok) return;
-      Object.keys(pending).forEach(function (name) {
-        checkout(name, pending[name].id, pending[name].fields);
-      });
-      pending = {};
+      selections.forEach(function (entry) { checkout(entry.name, entry.id, entry.fields); });
     });
   }
 
@@ -111,9 +121,10 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     var moduleName = input.dataset && input.dataset.moduleName;
     var id = shipping ? input.value || input.id : input.id || moduleName || input.value;
     if (!id || !text) return;
-    if (shipping) checkout('add_shipping_info', String(id).replace(/,+$/, ''), { shipping_tier: text });
-    else checkout('add_payment_info', String(id), { payment_type: text });
-    if (!refreshing && (!previous || !previous.ok)) refresh();
+    pending.push(shipping
+      ? { name: 'add_shipping_info', id: String(id).replace(/,+$/, ''), fields: { shipping_tier: text } }
+      : { name: 'add_payment_info', id: String(id), fields: { payment_type: text } });
+    refresh();
   }
   function shipping() { choice(doc.querySelector('input[name^="delivery_option"]:checked'), true); }
   function payment() { choice(doc.querySelector('input[name="payment-option"]:checked'), false); }
@@ -139,7 +150,8 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   });
   refresh();
   return function () {
-    pending = {};
+    pending = [];
+    hints = {};
     previous = null;
     initial = false;
     refresh();

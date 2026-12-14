@@ -29,6 +29,10 @@ function cart(quantity, key = '3:7:0', cartId = 5) {
   return { ok: quantity > 0, empty: quantity === 0, cartId, keys: [key], precision: 3,
     payload: { ...payload, value: product.price * quantity, items: [{ ...product, quantity }], coupon: 'SAVE' } };
 }
+function location(href) {
+  const { origin, pathname, search, hash } = new URL(href);
+  return { href, origin, pathname, search, hash };
+}
 function browser(options = {}) {
   const config = {
     authUrl: '/authevent', identityUrl: '/identity', snapshotUrl: '/snapshot',
@@ -43,7 +47,8 @@ function browser(options = {}) {
     ...events(), forms: options.forms || [], referrer: options.referrer,
     getElementById(id) { return id.endsWith('config') ? { textContent: JSON.stringify(config) } : tag; },
     querySelectorAll(selector) {
-      if (selector === 'a[href]') return options.links || [];
+      if (selector.includes('a[href]')) return (options.links || []).filter(link =>
+        selector.split(/,\s*/).includes((link.tagName || 'A').toLowerCase() + '[href]'));
       if (selector === '[data-promotion-id]') return options.promos || [];
       return state.nodes;
     },
@@ -64,8 +69,9 @@ function browser(options = {}) {
       consentStatus: () => ({ data: { consent: state.status } }),
       consent(value) {
         signals.push(value);
-        if (options.signal) return options.signal(value, state);
+        if (options.signal) return Promise.resolve(options.signal(value, state)).then(result => result ?? { success: true });
         state.status = value;
+        return Promise.resolve({ success: true });
       },
       identify(...args) {
         identities.push(args);
@@ -77,8 +83,8 @@ function browser(options = {}) {
   }
   const win = {
     ...events(), prestashop: ps, document: doc, hardalAnalyticsConsent: options.consent,
-    location: new URL('https://shop.example/' + (options.path || '')),
-    history: { replaceState(_, title, href) { win.location = new URL(href); } },
+    location: location('https://shop.example/' + (options.path || '')),
+    history: { replaceState(_, title, href) { win.location = location(href); } },
     crypto: { subtle: { digest: async (_, data) => createHash('sha256').update(data).digest() } },
     performance: { getEntriesByType: () => [{ type: options.navigation || 'navigate' }] },
     setTimeout(fn, ms) { timers.push({ fn, ms }); },

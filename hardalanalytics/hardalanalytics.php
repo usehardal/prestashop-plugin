@@ -125,7 +125,30 @@ class Hardalanalytics extends Module
 
     private function installHardal()
     {
-        if (!parent::install() || !$this->installTracking()) {
+        if (!parent::install()) {
+            return false;
+        }
+        try {
+            if ($this->installTracking()) {
+                return true;
+            }
+        } catch (Throwable $error) {
+            // PrestaShop can throw on SQL errors instead of returning false.
+        }
+        $this->uninstallHardal();
+
+        return false;
+    }
+
+    private function installTracking()
+    {
+        foreach (self::HOOKS as $hook) {
+            if (!$this->registerHook($hook)) {
+                return false;
+            }
+        }
+
+        if (!$this->installRecords()) {
             return false;
         }
         foreach (self::configurationKeys() as $key) {
@@ -138,17 +161,6 @@ class Hardalanalytics extends Module
         return true;
     }
 
-    private function installTracking()
-    {
-        foreach (self::HOOKS as $hook) {
-            if (!$this->registerHook($hook)) {
-                return false;
-            }
-        }
-
-        return $this->installRecords();
-    }
-
     private function uninstallHardal()
     {
         $deleted = Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_purchase`, `' . _DB_PREFIX_ . 'hardal_account`, `' . _DB_PREFIX_ . 'hardal_refund`');
@@ -158,7 +170,7 @@ class Hardalanalytics extends Module
             }
         }
 
-        return $deleted && parent::uninstall();
+        return parent::uninstall() && $deleted;
     }
 
     // psgdpr uses hook registration to list modules with configurable consent.

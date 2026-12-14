@@ -31,7 +31,7 @@
     }
     if (doc.referrer && credentials(new URL(doc.referrer))) return;
     // Automatic click collection cannot redact credentials inside a link.
-    if (Array.from(doc.querySelectorAll('a[href]')).some(function (link) {
+    if (Array.from(doc.querySelectorAll('a[href], area[href]')).some(function (link) {
       return credentials(new URL(link.href, url));
     })) tag.setAttribute('data-auto-track', 'false');
   } catch (error) { return; }
@@ -99,12 +99,12 @@
           if (refreshingSession) return {};
           refreshingSession = true;
           session = bootstrap();
-          var paused = bridge.version();
           var refreshEpoch = epoch;
           session.then(function (user) {
-            if (!active || epoch !== refreshEpoch || !user.ok) return;
+            if (!active || epoch !== refreshEpoch || !user.ok || !user.token) return;
             currency = user.currency;
-            bridge.resume(paused);
+            bridge.resume();
+            bridge.insert(tag);
             restoreCart();
             catalog.restore();
           });
@@ -196,7 +196,7 @@
   var impressions = !navigation || navigation.type === 'navigate';
   session = bootstrap();
   session.then(function (user) {
-    if (!active || !user.ok || !user.token) return;
+    if (!active || epoch !== 0 || !user.ok || !user.token) return;
     currency = user.currency;
     var selection = take('select');
     if (selection && selection.currency === currency) {
@@ -215,8 +215,8 @@
     });
   } else if (pending) fetchPurchase(pending);
   ready(function (ps) {
-    ps.on('cookieConsent', bridge.consent);
-    ps.on('updateConsent', bridge.consent);
+    ps.on('cookieConsent', bridge.cmp);
+    ps.on('updateConsent', bridge.cmp);
   });
   var restoreCart = win.HardalCart(win, config, snapshot, send, ready, storage, impressions);
   var catalog = win.HardalCatalog(win, config, snapshot, send, ready, impressions);
@@ -238,13 +238,13 @@
     if (!event.persisted) return;
     bridge.pause();
     active = true;
-    var paused = bridge.version();
     var restored = epoch;
     session = bootstrap();
     session.then(function (user) {
-      if (!active || restored !== epoch || !user.ok) return;
+      if (!active || restored !== epoch || !user.ok || !user.token) return;
       currency = user.currency;
-      bridge.resume(paused);
+      bridge.resume();
+      bridge.insert(tag);
     });
     restoreCart();
     catalog.restore();

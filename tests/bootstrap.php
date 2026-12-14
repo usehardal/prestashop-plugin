@@ -85,6 +85,7 @@ class Module
     public $table;
     public $identifier;
     public $hooks = [];
+    public $failHook;
 
     public function __construct()
     {
@@ -98,11 +99,15 @@ class Module
     public function uninstall()
     {
         self::$uninstalls++;
+        $this->hooks = [];
         return true;
     }
 
     public function registerHook($hook)
     {
+        if ($hook === $this->failHook) {
+            return false;
+        }
         $this->hooks[] = $hook;
         return true;
     }
@@ -412,6 +417,22 @@ class Combination
 class CartRule
 {
     public const FILTER_ACTION_ALL = 1;
+    public static $fixtures = [];
+    public $id;
+    public $code;
+    public $reduction_product;
+    public $gift_product;
+    public $gift_product_attribute;
+
+    public function __construct($id)
+    {
+        if (isset(self::$fixtures[$id])) {
+            $this->id = $id;
+            foreach (self::$fixtures[$id] as $key => $value) {
+                $this->{$key} = $value;
+            }
+        }
+    }
 }
 
 class Cart
