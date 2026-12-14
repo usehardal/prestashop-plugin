@@ -4,6 +4,7 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   var hints = {};
   var revision = 0;
   var pending = [];
+  var carrier;
   var choices = {};
   var initial = impressions && (config.page === 'order' || config.page === 'cart');
 
@@ -112,7 +113,7 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     });
   }
 
-  function choice(input, shipping) {
+  function choice(input, shipping, submit) {
     if (!input) return;
     var label = input.labels && input.labels[0];
     if (!label && /^[\w:-]+$/.test(input.id)) label = doc.querySelector('label[for="' + input.id + '"]');
@@ -121,27 +122,38 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     var moduleName = input.dataset && input.dataset.moduleName;
     var id = shipping ? input.value || input.id : input.id || moduleName || input.value;
     if (!id || !text) return;
-    pending.push(shipping
+    var entry = shipping
       ? { name: 'add_shipping_info', id: String(id).replace(/,+$/, ''), fields: { shipping_tier: text } }
-      : { name: 'add_payment_info', id: String(id), fields: { payment_type: text } });
+      : { name: 'add_payment_info', id: String(id), fields: { payment_type: text } };
+    if (submit && previous && previous.ok) return checkout(entry.name, entry.id, entry.fields);
+    pending.push(entry);
     refresh();
   }
-  function shipping() { choice(doc.querySelector('input[name^="delivery_option"]:checked'), true); }
-  function payment() { choice(doc.querySelector('input[name="payment-option"]:checked'), false); }
+  function payment() { choice(doc.querySelector('input[name="payment-option"]:checked'), false, true); }
 
   doc.addEventListener('change', function (event) {
     var input = event.target;
     var name = input.name || '';
-    if (name.indexOf('delivery_option') === 0) choice(input, true);
+    if (name.indexOf('delivery_option') === 0) carrier = input;
     if (name === 'payment-option') choice(input, false);
   });
+  doc.addEventListener('click', function (event) {
+    if (event.target.closest && event.target.closest('#payment-confirmation button')) payment();
+  }, true);
   doc.addEventListener('submit', function (event) {
-    if (event.target.id === 'js-delivery') shipping();
+    if (event.target.id === 'js-delivery' && !carrier &&
+        !pending.some(function (entry) { return entry.name === 'add_shipping_info'; })) {
+      choice(doc.querySelector('input[name^="delivery_option"]:checked'), true, true);
+    }
     if (event.target.closest && event.target.closest('#payment-confirmation, #checkout-payment-step')) payment();
   }, true);
   ready(function (ps) {
-    ps.on('updatedDeliveryForm', shipping);
-    ps.on('termsUpdated', payment);
+    ps.on('updatedDeliveryForm', function () {
+      if (!carrier) return;
+      var selected = carrier;
+      carrier = null;
+      choice(selected, true);
+    });
     ps.on('updateCart', function (event) {
       var resp = event && event.resp;
       if (!event || (resp && (resp.success === false || resp.hasError || (resp.errors && resp.errors.length)))) return;
@@ -151,6 +163,7 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   refresh();
   return function () {
     pending = [];
+    carrier = null;
     hints = {};
     previous = null;
     initial = false;

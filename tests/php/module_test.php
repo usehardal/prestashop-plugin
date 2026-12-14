@@ -318,6 +318,8 @@ $module = configuredModule();
 $module->context->employee = (object) ['id' => 4];
 check($module->hookDisplayHeader([]) === '', 'an employee preview gets no tracker');
 
+$module->context->employee = null;
+check(trackerSettingsCount($module->hookDisplayHeader([])) === 1, 'valid stored domain renders in the storefront');
 Configuration::updateValue(Hardalanalytics::KEY_DOMAIN, 'https://analytics.example.com/tracker.js');
 $module = new Hardalanalytics();
 check($module->hookDisplayHeader([]) === '', 'a stored path URL still fails the output guard');

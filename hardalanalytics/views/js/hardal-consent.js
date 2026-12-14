@@ -59,6 +59,13 @@ window.HardalConsent = function (win, config, post, changed) {
     } catch (error) { return 'denied'; }
   }
 
+  function liveConsent() {
+    try {
+      if (typeof win.hardalAnalyticsConsent === 'function') return savedConsent(win) || 'denied';
+    } catch (error) {}
+    return 'denied';
+  }
+
   var decision = savedConsent(win) || 'denied';
   var version = 1;
   var applied = 0;
@@ -67,16 +74,18 @@ window.HardalConsent = function (win, config, post, changed) {
   var tracker;
   var original;
   var active = true;
-  var notified = false;
+  var recheck = false;
   var script;
-  var inFlight = 0;
+  var attempt = 0;
+  var retrying = 0;
+  var RETRY_MS = 2000;
 
   function granted() { return active && decision === 'granted'; }
 
   function consent(value) {
     var next = normalizeConsent(value);
     if (!next) return;
-    if (!active) notified = true;
+    recheck = false;
     if (next === decision) return;
     decision = next;
     version++;
@@ -86,8 +95,11 @@ window.HardalConsent = function (win, config, post, changed) {
 
   // The tracker may update its own consent from any delayed response.
   // Check both directions, including completions from a previous decision.
-  function settled(stamp) {
-    if (stamp !== version || readConsent(tracker) !== decision) sync();
+  function settled() {
+    if (readConsent(tracker) === decision) return;
+    // A stale response can overwrite even an optimistic, still pending decision.
+    applied = retrying = 0;
+    sync();
   }
 
   function sync() {
@@ -98,25 +110,31 @@ window.HardalConsent = function (win, config, post, changed) {
       tracker.consent = consent;
     }
     var stamp = version;
-    if (original && (applied !== stamp || (inFlight !== stamp && tracker.consentStatus && readConsent(tracker) !== decision))) {
+    if (original && retrying !== stamp && (applied !== stamp ||
+        (successful === stamp && readConsent(tracker) !== decision))) {
       successful = 0;
       applied = stamp;
-      inFlight = stamp;
+      var current = ++attempt;
+      function failed() {
+        if (stamp !== version || current !== attempt) return settled();
+        applied = 0;
+        retrying = stamp;
+        win.setTimeout(function () {
+          if (retrying !== stamp || version !== stamp) return;
+          retrying = 0;
+          sync();
+        }, RETRY_MS);
+      }
       var result;
-      try { result = original(decision); } catch (error) { inFlight = 0; applied = 0; return; }
+      try { result = original(decision); } catch (error) { failed(); return; }
       return Promise.resolve(result).then(function (response) {
-        if (stamp === inFlight) inFlight = 0;
-        if (stamp !== version) settled(stamp);
+        if (stamp !== version || current !== attempt) settled();
         else if (response && response.success === true && readConsent(tracker) === decision) {
           successful = stamp;
           changed();
-        }
+        } else failed();
         return response;
-      }, function () {
-        if (stamp === inFlight) inFlight = 0;
-        if (stamp === version) applied = 0;
-        else settled(stamp);
-      });
+      }, failed);
     }
     if (active) changed();
   }
@@ -136,7 +154,7 @@ window.HardalConsent = function (win, config, post, changed) {
       return tracker.identify(String(body.userId), nonEmptyTraits(body.traits));
     }).catch(function () {
       if (stamp === version) requested = 0;
-    }).then(function () { settled(stamp); });
+    }).then(function () { settled(); });
   }
 
   function insert(tag) {
@@ -164,17 +182,17 @@ window.HardalConsent = function (win, config, post, changed) {
     consent, insert, sync, identify, allowed, granted,
     cmp, confirmed,
     version: function () { return version; },
-    pause: function () {
+    pause: function (restore) {
       active = false;
-      consent('denied');
-      notified = false;
+      version++;
+      // Only an expired session needs to clear the tracker's previous user.
+      consent(restore ? liveConsent() : 'denied');
+      recheck = !restore;
     },
     resume: function () {
       active = true;
-      if (notified) return sync();
-      var live;
-      try { live = typeof win.hardalAnalyticsConsent === 'function' && savedConsent(win); } catch (error) {}
-      consent(live || 'denied');
+      if (recheck) consent(liveConsent());
+      sync();
     },
   };
 };

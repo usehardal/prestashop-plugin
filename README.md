@@ -32,16 +32,16 @@ Merchandise events use `currency`, `value` and `items`. Value sums discounted, t
 | --- | --- |
 | `view_item` | Product page or changed combination, including group queries and attribute anchors. Quantity one. |
 | `view_item_list` | Category, search, manufacturer, supplier, new products, bestsellers or prices drop. List ID, name and indexed items, up to 48 pairs. |
-| `select_item` | Product link or quick view. Same list fields and one resolved item. |
+| `select_item` | Product link or quick view. Same list fields and one resolved item. Swatches require an exact combination in the resolved list. |
 | `view_promotion`, `select_promotion` | First intersection or click on `data-promotion-id`. Optional `data-promotion-name`, `data-creative-name` and `data-creative-slot`. |
 | `search` | Search results with `search_term` from `s`. Email-like terms and token or key assignments are skipped. |
 | `add_to_cart`, `remove_from_cart` | Successful `updateCart` quantity change for the same product, combination and customization. |
 | `add_to_wishlist` | Native blockwishlist success hook on a later visit. Other integrations can emit `prestashop.emit('addedToWishlist', {idProduct: 3, idProductAttribute: 7})` or `addToWishlist` after success. |
 | `view_cart` | Cart page with all visible items. |
 | `begin_checkout` | Arrival on the order page. Includes `coupon` when available. |
-| `add_shipping_info` | Delivery choice or submission. `shipping_tier` uses the carrier name, deduplicated by carrier ID. |
+| `add_shipping_info` | Carrier change after the delivery update, or delivery submission. `shipping_tier` uses the carrier name, deduplicated by carrier ID. |
 | `add_payment_info` | Payment choice or confirmation. `payment_type` uses the label, deduplicated by option or module ID. |
-| `purchase` | Confirmation. Order reference as `transaction_id`, merchandise, tax, tax-excluded shipping and optional coupon. |
+| `purchase` | Confirmation, excluding error and canceled orders and any split purchase containing one. Order reference as `transaction_id`, merchandise, tax, tax-excluded shipping and optional coupon. |
 | `refund` | Credit slip on a later signed-in visit. Original transaction ID, currency and tax-excluded product value. Partial slips use detail amounts. Shipping-only credits are skipped. |
 | `login`, `sign_up` | Successful authentication or registration with `method: "PrestaShop"`. |
 
@@ -49,7 +49,9 @@ Merchandise events use `currency`, `value` and `items`. Value sums discounted, t
 
 Cacheable module HTML carries only public settings, page type and catalog identifiers. Keep full-page caches separate by shop, language and page. Exclude all [module endpoints](postman/prestashop.postman_collection.json) from shared caches. The same-origin POST bootstrap checks the shop and destination and returns a session-bound token. Subsequent requests require this token and the XMLHttpRequest header.
 
-On confirmation and password reset, the browser fixes current-URL form actions and removes credentials from the address before loading the tracker. Purchase requests use the cart ID and SHA-256 of `scope:cartId:secureKey`. Treat the proof as private. The module never puts the raw key in tab storage. Other credential-bearing page URLs or referrers suppress tracker loading. If links in the initial document contain credentials, the module disables automatic tracking for that page.
+On order confirmation, the module preserves current-URL form actions and removes the order key and cart ID from the address before loading the tracker. Reloading the cleaned URL follows PrestaShop’s normal redirect because the confirmation credentials are gone. On password-reset pages with credentials, the module leaves the URL and forms untouched, loads no tracker and sends no events. The reset link remains reloadable.
+
+Purchase requests use the cart ID and SHA-256 of `scope:cartId:secureKey`. Treat the proof as private. The module never puts the raw key in tab storage. Other page URLs or referrers with recognized credential parameter names suppress tracker loading. If links in the initial document contain credentials, the module disables automatic tracking for that page.
 
 A bounded queue holds 100 events in memory and checks for a late tracker every two seconds after five seconds of fast polling. With consent, a tab can hand off one unresolved tracker selection and one pending purchase request to the next page for up to five minutes. No other event payloads transfer. Server purchase deduplication is per shop, destination and order reference. Each signed-in, consented claim consumes up to ten credit slips and ten account or wishlist records.
 
@@ -59,7 +61,7 @@ A bounded queue holds 100 events in memory and checks for a late tracker every t
 - Events already queued inside the Hardal tracker retain the `userId` captured when queued, even if consent is revoked before the tracker flushes them.
 - Delivery is best effort. Closing a tab during a request, navigating before data resolves, a blocked tracker or a network failure can lose events. Serving a purchase or claiming a record consumes it even if tracking later fails.
 - Refunds and native account or wishlist events need a later signed-in, consented visit. Account and wishlist records expire after 30 minutes. Guest refunds are unsupported.
-- An email address typed as a search term can reach the tracker's automatic `page_view` URL even though the explicit search event is filtered. This is tracker-level behavior.
+- An email address typed as a search term can reach the tracker's automatic `page_view` URL even though the explicit search event is filtered. The URL and referrer credential filter checks parameter names only. A search term containing `token=private` or `key=private` also skips the explicit search event, but the full URL can still appear in automatic and commerce events.
 - Purge full-page caches after changing tenant, source or domain. Stale configuration may suppress tracking or load a previous domain.
 - Ambiguous cart deltas, hidden prices and selections before list resolution are skipped. Tab storage restrictions limit cross-page checkout deduplication and handoff. Purchase confirmation needs HTTPS and Web Crypto.
 

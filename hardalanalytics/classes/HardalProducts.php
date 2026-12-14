@@ -191,7 +191,7 @@ trait HardalProducts
 
     private function enrichCatalog($idProduct, $reference, $category, $brand)
     {
-        if (($reference !== '' && $category !== '' && $brand !== '') || $idProduct < 1 || !class_exists('Product')) {
+        if ($idProduct < 1 || !class_exists('Product')) {
             return [
                 'reference' => $reference,
                 'category' => $category,
@@ -220,6 +220,7 @@ trait HardalProducts
         }
 
         return [
+            'name' => $this->localizedName($product->name ?? ''),
             'reference' => $reference,
             'category' => $category,
             'brand' => $brand,

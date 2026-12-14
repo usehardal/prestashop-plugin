@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { browser, cart, product, payload, element, flush, deferred } = require('./browser.cjs');
+require('./checkout.test.cjs');
+require('./consent.test.cjs');
 const productPage = { page: 'product', productId: 3 };
 const listing = { page: 'search', list: { item_list_id: 'search', item_list_name: 'Results', products: ['3-7'] } };
 const confirmation = { config: { page: 'order-confirmation' }, path: '?key=private&id_cart=13&secure_key=abc&token=z&id_customer=7&lang=en' };
@@ -64,7 +66,7 @@ test('late tracker drains bounded queue after fast polling and uses latest bridg
   assert.equal(b.identities.length, 1);
 });
 
-test('psgdpr accepts only Hardal checkbox, CMP events and direct tracker calls revoke', async () => {
+test('psgdpr accepts only Hardal checkbox, CMP events revoke', async () => {
   const b = browser({ signedIn: true });
   await flush();
   b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_1', checked: true } });
@@ -75,7 +77,6 @@ test('psgdpr accepts only Hardal checkbox, CMP events and direct tracker calls r
   b.ps.emit('updateConsent', { analytics_storage: denied });
   assert.equal(b.state.status, denied);
   b.win.emit('cookieConsent', { detail: { accepted: true } });
-  b.win.hrd.consent(denied);
   await flush();
   assert.equal(b.state.status, denied);
   assert.equal(b.identities.length, 1);
@@ -252,19 +253,29 @@ test('only one pending selection transfers, only after consent, never other queu
   }
 });
 
-test('confirmation and password reset remove credentials before loading and preserve current URL forms', async () => {
-  for (const page of ['order-confirmation', 'password']) {
-    const forms = [element(), element({ action: '#account' }), element({ action: '/other' })];
-    const b = browser({ ...confirmation, config: { page }, forms });
+test('reset links remain reloadable without tracker, requests or events', async () => {
+  for (const page of ['password', 'password-reset']) {
+    const path = '?id_customer=7&reset_token=abc&token=z';
+    const form = element();
+    const b = browser({ config: { page }, path, forms: [form] });
     await flush();
-    assert.equal(b.win.location.search, '?lang=en');
-    assert.equal(b.scriptsLoaded.length, 1);
-    assert.match(forms[0].attrs.action, /key=private/);
-    assert.match(forms[1].attrs.action, /token=z.*#account/);
-    assert.equal(forms[2].attrs.action, '/other');
-    assert.equal(snapshot(b).length, Number(page === 'order-confirmation'));
-    assert.deepEqual(b.writes, []);
+    assert.equal(b.win.location.search, path);
+    assert.deepEqual(form.attrs, {});
+    assert.deepEqual([b.scriptsLoaded, b.requests, b.hits, b.writes], [[], [], [], []]);
   }
+});
+
+test('confirmation removes credentials before loading and preserves current URL forms', async () => {
+  const forms = [element(), element({ action: '#account' }), element({ action: '/other' })];
+  const b = browser({ ...confirmation, forms });
+  await flush();
+  assert.equal(b.win.location.search, '?lang=en');
+  assert.equal(b.scriptsLoaded.length, 1);
+  assert.match(forms[0].attrs.action, /key=private/);
+  assert.match(forms[1].attrs.action, /token=z.*#account/);
+  assert.equal(forms[2].attrs.action, '/other');
+  assert.equal(snapshot(b).length, 1);
+  assert.deepEqual(b.writes, []);
   const links = browser({ links: [{ href: '/cart?token=abc' }] });
   await flush();
   assert.equal(links.scriptsLoaded[0].attrs['data-auto-track'], 'false');
@@ -325,34 +336,6 @@ test('skips ambiguous baseline, mismatched response and failed changes', async (
   b.ps.emit('updateCart', { resp: { hasError: true, id_product: 3, quantity: 4 } });
   await flush();
   assert.deepEqual(b.names(), []);
-});
-
-test('checkout and cart pages, carrier and payment IDs deduplicate duplicate theme events', async () => {
-  const b = browser({ config: { page: 'order' }, cart: cart(2), consent: granted });
-  await flush();
-  const carrier = { name: 'delivery_option[2]', value: '3,', labels: [{ querySelector: () => ({ textContent: 'Fast' }) }] };
-  const payment = { name: 'payment-option', id: 'payment-option-1', labels: [{ textContent: 'Card' }] };
-  b.state.inputs['input[name^="delivery_option"]:checked'] = carrier;
-  b.state.inputs['input[name="payment-option"]:checked'] = payment;
-  b.doc.emit('change', { target: carrier });
-  b.ps.emit('updatedDeliveryForm');
-  b.doc.emit('change', { target: payment });
-  b.ps.emit('termsUpdated');
-  carrier.value = '4,';
-  payment.id = 'payment-option-2';
-  b.ps.emit('updatedDeliveryForm');
-  b.ps.emit('termsUpdated');
-  await flush();
-  assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info', 'add_payment_info', 'add_shipping_info', 'add_payment_info']);
-  assert.equal(b.hits[1][1].shipping_tier, 'Fast');
-  assert.equal(b.hits[2][1].payment_type, 'Card');
-  assert.equal(b.hits[0][1].coupon, 'SAVE');
-  const repeat = browser({ config: { page: 'order' }, cart: cart(2), consent: granted, store: b.store });
-  const view = browser({ config: { page: 'cart' }, cart: cart(2) });
-  await flush();
-  assert.deepEqual(repeat.names(), []);
-  assert.deepEqual(view.names(), ['view_cart']);
-  assert.equal(view.hits[0][1].coupon, undefined);
 });
 
 test('add-to-cart accepts a first cart and coalesces duplicate theme updates', async () => {
@@ -442,10 +425,12 @@ test('failed cart snapshot can retry the same shipping choice with refreshed pri
   await flush();
   const carrier = { name: 'delivery_option[2]', value: '3,', labels: [{ querySelector: () => ({ textContent: 'Fast' }) }] };
   b.doc.emit('change', { target: carrier });
+  b.ps.emit('updatedDeliveryForm');
   await flush();
   assert.deepEqual(b.hits, []);
   b.state.cart = cart(2);
   b.doc.emit('change', { target: carrier });
+  b.ps.emit('updatedDeliveryForm');
   await flush();
   assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info']);
   assert.equal(b.hits[1][1].value, 2.47);
@@ -570,9 +555,10 @@ test('unchanged gift cancels in either direction and ambiguous repricing is skip
 test('delivery and payment refresh merchandise and coupon before sending', async () => {
   const b = browser({ config: { page: 'order' }, cart: cart(1) });
   await flush();
-  b.state.inputs['input[name^="delivery_option"]:checked'] = { value: '3,', labels: [{ querySelector: () => ({ textContent: 'Fast' }) }] };
+  const carrier = { name: 'delivery_option[2]', value: '3,', labels: [{ querySelector: () => ({ textContent: 'Fast' }) }] };
   b.state.cart = cart(2);
   b.state.cart.payload.coupon = 'FAST';
+  b.doc.emit('change', { target: carrier });
   b.ps.emit('updatedDeliveryForm');
   await flush();
   b.state.cart = cart(3);
@@ -610,4 +596,27 @@ test('repeated grant preserves the version of a selection awaiting the tracker',
   b.load();
   await flush();
   assert.equal(b.names().filter(name => name === 'select_item').length, 1);
+});
+
+test('Classic variant links never inherit the enclosing SKU', async () => {
+  const b = browser({ config: listing });
+  await flush();
+  for (const suffix of ['?id_product_attribute=8', '#/4-color-blue', '']) {
+    const target = { ...link, href: 'https://shop.example/hat' + suffix,
+      matches: selector => selector.includes('.color') };
+    b.doc.emit('click', { target });
+  }
+  await flush();
+  assert.deepEqual(b.names(), ['view_item_list']);
+});
+
+test('Classic swatch with an explicit resolved combination selects the linked SKU', async () => {
+  const b = browser({ config: listing, respond(_, data) {
+    if (data.scope === 'list') return { ok: true, productKeys: ['3:7', '3:8'],
+      payload: { items: [product, { ...product, item_id: 'BLUE' }] } };
+  } });
+  await flush();
+  b.doc.emit('click', { target: { ...link, href: 'https://shop.example/hat?id_product_attribute=8',
+    matches: selector => selector.includes('.color') } });
+  assert.equal(b.hits[1][1].items[0].item_id, 'BLUE');
 });

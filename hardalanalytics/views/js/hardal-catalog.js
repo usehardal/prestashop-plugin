@@ -214,6 +214,7 @@ window.HardalCatalog = (function () {
 
   function productFromClick(node, doc) {
     var clickable = false;
+    var linked;
     var current = node;
     while (current && current !== doc) {
       var tag = current.tagName ? String(current.tagName).toUpperCase() : '';
@@ -222,10 +223,17 @@ window.HardalCatalog = (function () {
         return null;
       }
       if (tag === 'A') {
+        // Classic swatches link to another combination without its dataset.
+        if (current.matches && current.matches('.variant-links a, .color, .texture')) {
+          if (!current.href) return null;
+          linked = selection(new URL(current.href, doc.baseURI), {});
+          if (linked.attributes || !(linked.idProductAttribute > 0)) return null;
+        }
         clickable = true;
       }
       var found = clickable && productIds(current);
       if (found) {
+        if (linked) found.attr = linked.idProductAttribute;
         return found;
       }
       current = current.parentNode;

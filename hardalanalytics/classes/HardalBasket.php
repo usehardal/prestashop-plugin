@@ -56,6 +56,11 @@ trait HardalBasket
 
         $rules = (array) $cart->getCartRules(CartRule::FILTER_ACTION_ALL, false);
 
+        foreach ($rules as $index => $rule) {
+            if (!empty($rule['free_shipping']) && !empty($rule['value_tax_exc'])) {
+                $rules[$index]['value_tax_exc'] -= $cart->getOrderTotal(false, Cart::ONLY_SHIPPING);
+            }
+        }
         $payload = $this->builder($currency)->beginCheckout(
             $currency->iso_code, $rows, $this->codesFromRules($rules), $discount, $products, $rules
         );
@@ -100,6 +105,12 @@ trait HardalBasket
                 && (int) $part->id_currency === (int) $order->id_currency
                 && hash_equals((string) $part->secure_key, $key)) {
                 $orders[(int) $part->id] = $part;
+            }
+        }
+        $blocked = [(int) $this->shopSetting('PS_OS_ERROR'), (int) $this->shopSetting('PS_OS_CANCELED')];
+        foreach ($orders as $part) {
+            if (!empty($part->current_state) && in_array((int) $part->current_state, $blocked, true)) {
+                return null;
             }
         }
         $money = new HardalCatalogMapper($currency->precision ?? 2);
@@ -162,6 +173,7 @@ trait HardalBasket
                 return [];
             }
             $row = [
+                'reduction_applies' => !empty($product['reduction_applies']),
                 'cart_key' => implode(':', [$idProduct, $idAttribute, (int) ($product['id_customization'] ?? 0)]),
                 'id_product' => $idProduct,
                 'id_product_attribute' => $idAttribute,
@@ -244,7 +256,9 @@ trait HardalBasket
                 'id_product' => $idProduct,
                 'id_product_attribute' => $idAttribute,
                 'reference' => $enriched['reference'],
-                'name' => isset($product['product_name']) ? $product['product_name'] : (isset($product['name']) ? $product['name'] : ''),
+                'name' => !empty($enriched['name']) ? $enriched['name'] : ($product['product_name'] ?? $product['name'] ?? ''),
+                'reduction_applies' => !empty($product['reduction_applies']) || (float) ($product['reduction_percent'] ?? 0) > 0
+                    || (float) ($product['reduction_amount_tax_excl'] ?? $product['reduction_amount'] ?? 0) > 0,
                 'price_tax_excl' => $unit,
                 'total_price_tax_excl' => $product['total_price_tax_excl'] ?? null,
                 'quantity' => isset($product['product_quantity']) ? $product['product_quantity'] : (isset($product['quantity']) ? $product['quantity'] : 1),
@@ -289,7 +303,8 @@ trait HardalBasket
             if (!empty($rule['id_cart_rule'])) {
                 $target = new CartRule((int) $rule['id_cart_rule']);
                 if ($this->isLoaded($target)) {
-                    foreach (['reduction_product', 'gift_product', 'gift_product_attribute'] as $field) {
+                    foreach (['reduction_product', 'gift_product', 'gift_product_attribute',
+                        'reduction_amount', 'reduction_percent', 'reduction_exclude_special'] as $field) {
                         $rules[$index][$field] = $target->{$field};
                     }
                     if (empty($rule['code'])) {
@@ -298,6 +313,7 @@ trait HardalBasket
                 }
             }
             if (!empty($rule['free_shipping'])) {
+                $rules[$index]['value_tax_excl'] = ($rule['value_tax_excl'] ?? 0) - $shipping;
                 $discount -= $shipping;
                 $shipping = 0;
             }

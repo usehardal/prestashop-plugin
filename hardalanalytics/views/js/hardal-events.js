@@ -17,7 +17,7 @@
   }
   try {
     if (credentials(url)) {
-      if (!confirmation && !/^password(?:-reset)?$/.test(config.page)) return;
+      if (!confirmation) return;
       Array.from(doc.forms).forEach(function (form) {
         var action = (form.getAttribute('action') || '').trim();
         if (!action || action[0] === '#') form.setAttribute('action', new URL(action || url.href, url).href);
@@ -236,7 +236,7 @@
   });
   win.addEventListener('pageshow', function (event) {
     if (!event.persisted) return;
-    bridge.pause();
+    bridge.pause(true);
     active = true;
     var restored = epoch;
     session = bootstrap();
