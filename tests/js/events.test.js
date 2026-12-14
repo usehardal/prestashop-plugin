@@ -351,6 +351,41 @@ async function main() {
   }, { shipping_tier: 'Next-day' });
   check(shipping.value === 20 && shipping.shipping_tier === 'Next-day' && shipping.coupon === 'WELCOME10', 'add_shipping_info keeps the items value and adds the carrier');
   check(shipping.shipping === undefined && shipping.tax === undefined, 'checkout payload does not fold shipping into the event total');
+  const shop = fakeWindow();
+  const handlers = {};
+  const tracked = [];
+  shop.hrd = { track: (name, payload) => tracked.push([name, payload]) };
+  shop.prestashop = { on(name, fn) { handlers[name] = fn; } };
+  shop.document.addEventListener = (name, fn) => { handlers[name] = fn; };
+  const link = (id, attr) => ({
+    tagName: 'A',
+    getAttribute: (name) => name === 'data-id-product' ? id : attr,
+  });
+  const links = [link('9', '0'), link('4', '7'), link('3', '0')];
+  shop.document.querySelectorAll = () => links;
+  const meta = { item_list_id: 'search', item_list_name: 'Search Results' };
+  const refreshed = { ...meta, items: [{ item_id: 'NEW', index: 0 }, { item_id: 'HAT', index: 1 }] };
+  const listingConfig = {
+    ready: true, snapshotUrl: '/snapshot',
+    list: { ...meta, map: { '3:0': 0, '5:0': 1 } },
+    events: [{ name: 'view_item_list', payload: { ...meta, items: [{ item_id: 'HAT', index: 0 }] } }],
+  };
+  hardal.createBrowserApi(shop, {
+    autoBoot: false,
+    http: async () => ({ ok: true, payload: refreshed, productKeys: ['4:7', '3:0'] }),
+  }).boot(listingConfig);
+  handlers.updateProductList();
+  await Promise.resolve();
+  handlers.click({ target: links[1] });
+  handlers.clickQuickView({ idProduct: 3, idProductAttribute: 8 });
+  handlers.clickQuickView({ idProduct: 5 });
+  checkDeep(listingConfig.list.map, { '4:7': 0, '3:0': 1 }, 'refresh replaces stale keys and skips unavailable products');
+  checkDeep(tracked.slice(1), [
+    ['view_item_list', refreshed],
+    ['select_item', { ...meta, items: [refreshed.items[0]] }],
+    ['select_item', { ...meta, items: [refreshed.items[1]] }],
+  ], 'click and quick view use refreshed products and positions including the :0 fallback');
+
   const selected = hardal.selectItemPayload({
     item_list_id: 'search',
     item_list_name: 'Search Results',

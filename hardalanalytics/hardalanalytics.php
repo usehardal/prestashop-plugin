@@ -285,17 +285,19 @@ class Hardalanalytics extends Module
     /**
      * @return array<string, mixed>|null
      */
-    public function buildListedProducts($listId, $listName, $encodedPairs)
+    public function buildListedProducts($listId, $listName, $encodedPairs, &$productKeys = null)
     {
         if (!$this->shouldOutput()) {
             return null;
         }
 
         $rows = [];
+        $productKeys = [];
         foreach ($this->parseProductPairs($encodedPairs) as $pair) {
             $row = $this->productRow($pair[0], $pair[1], 1);
             if ($row !== null) {
                 $rows[] = $row;
+                $productKeys[] = $pair[0] . ':' . $pair[1];
             }
         }
 
@@ -422,13 +424,11 @@ class Hardalanalytics extends Module
 
         $listing = $this->smartyListing();
         $meta = $this->listMeta($page, $listing);
-        $products = isset($listing['products']) && is_array($listing['products']) ? $listing['products'] : [];
+        $products = $this->listingArray($listing['products'] ?? []);
         $rows = [];
         $map = [];
         foreach ($products as $product) {
-            if (!is_array($product)) {
-                continue;
-            }
+            $product = $this->listingArray($product, ['id_product', 'id_product_attribute']);
             $idProduct = (int) (isset($product['id_product']) ? $product['id_product'] : 0);
             $idAttribute = (int) (isset($product['id_product_attribute']) ? $product['id_product_attribute'] : 0);
             $row = $this->productRow($idProduct, $idAttribute, 1);
@@ -1027,7 +1027,36 @@ class Hardalanalytics extends Module
         }
         $listing = $smarty->getTemplateVars('listing');
 
-        return is_array($listing) ? $listing : [];
+        return $this->listingArray($listing, ['products', 'label', 'search_query']);
+    }
+
+    private function listingArray($value, array $fields = []): array
+    {
+        if (is_array($value)) {
+            return $value;
+        }
+        // Read only the needed offsets to avoid evaluating every lazy product field.
+        if ($value instanceof ArrayAccess && $fields) {
+            $result = [];
+            foreach ($fields as $field) {
+                if (isset($value[$field])) {
+                    $result[$field] = $value[$field];
+                }
+            }
+
+            return $result;
+        }
+        if ($value instanceof Traversable) {
+            return iterator_to_array($value);
+        }
+        $result = [];
+        if ($value instanceof ArrayAccess) {
+            for ($i = 0; $i < 48 && isset($value[$i]); ++$i) {
+                $result[] = $value[$i];
+            }
+        }
+
+        return $result;
     }
 
     /**

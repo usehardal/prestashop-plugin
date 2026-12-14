@@ -173,6 +173,35 @@ check_eq($listEvent['item_list_id'], 'search', 'search list id');
 check_eq($listEvent['items'][0]['index'], 0, 'listing items are indexed');
 check_eq($search['list']['map']['3:0'], 0, 'the click map points at the list item');
 
+// ArrayObject implements ArrayAccess, IteratorAggregate and Countable.
+final class HardalTestProductListingLazyArray extends ArrayObject
+{
+}
+
+$module = configuredModule();
+fillHatProduct();
+$module->context->controller->php_self = 'search';
+$module->context->smarty = new HardalTestSmarty();
+unset(Tools::$values['s']);
+Product::$fixtures[4] = array_merge(Product::$fixtures[3], ['reference' => 'SKU-4']);
+$module->context->smarty->vars['listing'] = new ArrayObject([
+    'search_query' => 'caps',
+    'products' => new ArrayIterator([
+        new HardalTestProductListingLazyArray(['id_product' => 4, 'id_product_attribute' => 7]),
+        new HardalTestProductListingLazyArray(['id_product' => 3]),
+    ]),
+]);
+$lazyConfig = configFromHtml($module->hookDisplayHeader([]));
+$lazyEvents = array_column($lazyConfig['events'], 'payload', 'name');
+$lazyItems = $lazyEvents['view_item_list']['items'];
+check_eq(array_column($lazyItems, 'item_id'), ['SKU-4', 'SKU-3'], 'lazy products populate view_item_list');
+check_eq(array_column($lazyItems, 'index'), [0, 1], 'lazy products keep their displayed positions');
+check_eq($lazyConfig['list']['map'], ['4:7' => 0, '3:0' => 1], 'lazy products populate the select_item map');
+check_eq($lazyEvents['search']['search_term'], 'caps', 'lazy listing supplies the search query');
+$module->buildListedProducts('search', 'Search Results', '0-0,4-7,3-0', $productKeys);
+check_eq($productKeys, ['4:7', '3:0'], 'snapshot keys omit skipped products and preserve combinations');
+
+
 $module = configuredModule();
 fillHatProduct();
 $order = new Order();

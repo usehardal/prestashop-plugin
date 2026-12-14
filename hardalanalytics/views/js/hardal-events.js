@@ -849,6 +849,20 @@
         + '&products=' + encodeURIComponent(ids.join(','));
       Promise.resolve(http(url)).then(function (body) {
         if (body && body.ok && body.payload && Array.isArray(body.payload.items) && body.payload.items.length) {
+          // item_id can be a SKU. Snapshot keys exclude products PHP could not load.
+          var keys = body.productKeys || ids;
+          var map = {};
+          body.payload.items.forEach(function (item, position) {
+            if (keys[position]) {
+              map[keys[position].replace('-', ':')] = position;
+            }
+          });
+          config.list.map = map;
+          (config.events || []).forEach(function (event) {
+            if (event && event.name === 'view_item_list') {
+              event.payload = body.payload;
+            }
+          });
           queue.enqueue('view_item_list', body.payload);
         }
       }).catch(function () {});

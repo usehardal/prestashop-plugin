@@ -43,7 +43,8 @@ class HardalanalyticsSnapshotModuleFrontController extends ModuleFrontController
             $payload = $module->buildListedProducts(
                 (string) Tools::getValue('item_list_id'),
                 (string) Tools::getValue('item_list_name'),
-                (string) Tools::getValue('products')
+                (string) Tools::getValue('products'),
+                $productKeys
             );
         } elseif ($module && method_exists($module, 'buildAddToCartPayload')) {
             $quantity = (int) Tools::getValue('quantity');
@@ -60,10 +61,14 @@ class HardalanalyticsSnapshotModuleFrontController extends ModuleFrontController
             );
         }
 
-        $json = json_encode([
+        $response = [
             'ok' => is_array($payload),
             'payload' => $payload,
-        ]);
+        ];
+        if (isset($productKeys)) {
+            $response['productKeys'] = $productKeys;
+        }
+        $json = json_encode($response);
         if ($json === false) {
             $json = '{"ok":false,"payload":null}';
         }
