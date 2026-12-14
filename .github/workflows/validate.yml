@@ -33,3 +33,19 @@ jobs:
 
       - name: Verify the module
         run: bash scripts/verify.sh
+
+  php-compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['7.2', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+      - name: Check supported PHP versions
+        run: |
+          find hardalanalytics tests -name '*.php' -print0 | xargs -0 -n1 php -l
+          php tests/run.php

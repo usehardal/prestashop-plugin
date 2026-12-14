@@ -68,13 +68,18 @@
       selected = key;
       var version = ++viewRevision;
       parsed.resolved = function (attr) { parsed.attribute = attr; };
-      cart.requestSnapshot(config.snapshotUrl, parsed, http).then(function (body) {
-        if (version !== viewRevision) return;
-        var variant = String(parsed.attribute || parsed.idProductAttribute || parsed.attributes || 0);
-        if (variant === resolved) return;
-        resolved = variant;
-        send('view_item', body);
-      }).catch(function () { if (version === viewRevision) selected = ''; });
+      start({
+        name: 'view_item', line: parsed,
+        current: function () { return version === viewRevision; },
+        failed: function () { if (version === viewRevision) selected = ''; },
+        update: function () {
+          if (version !== viewRevision) return false;
+          var variant = String(parsed.attribute || parsed.idProductAttribute || parsed.attributes || 0);
+          if (variant === resolved) return false;
+          resolved = variant;
+          return true;
+        },
+      });
     }
 
     function current() { view(selection(win.location || {}, config)); }
@@ -98,24 +103,24 @@
       payload = null;
       ids.forEach(function (id, index) { list.map[id.replace('-', ':')] = index; });
       if (!next) return;
-      var url = config.snapshotUrl + (config.snapshotUrl.includes('?') ? '&' : '?')
-        + 'scope=list&ajax=1&item_list_id=' + encodeURIComponent(list.item_list_id)
+      var query = 'scope=list&ajax=1&item_list_id=' + encodeURIComponent(list.item_list_id)
         + '&item_list_name=' + encodeURIComponent(list.item_list_name)
         + '&products=' + encodeURIComponent(next);
-      http(url).then(function (body) {
-        if (version !== revision) return;
-        if (!body || !body.ok || !body.payload || !Array.isArray(body.payload.items)) {
-          signature = '';
-          return;
-        }
-        var keys = body.productKeys || ids;
-        list.map = {};
-        payload = body.payload;
-        payload.items.forEach(function (item, index) {
-          if (keys[index]) list.map[keys[index].replace('-', ':')] = index;
-        });
-        send('view_item_list', payload);
-      }).catch(function () { if (version === revision) signature = ''; });
+      start({
+        name: 'view_item_list', listQuery: query,
+        current: function () { return version === revision; },
+        failed: function () { if (version === revision) signature = ''; },
+        update: function (body) {
+          if (version !== revision) return false;
+          var keys = body.productKeys || ids;
+          list.map = {};
+          payload = body.payload;
+          payload.items.forEach(function (item, index) {
+            if (keys[index]) list.map[keys[index].replace('-', ':')] = index;
+          });
+          return true;
+        },
+      });
     }
 
     function select(found) {
@@ -147,7 +152,7 @@
     }
     if (config.page === 'search') {
       var term = new URLSearchParams((win.location || {}).search || '').get('s');
-      if (term && term.trim()) send('search', { search_term: term.trim() });
+      if (term && term.trim() && !/@|(?:token|key)=/i.test(term)) send('search', { search_term: term.trim() });
     }
     if (list && !payload) refresh();
     ready(function (ps) {

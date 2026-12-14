@@ -67,9 +67,47 @@
     return clean;
   }
 
+  function savedConsent(win) {
+    try {
+      var value = win.hardalAnalyticsConsent;
+      return normalizeConsent(typeof value === 'function' ? value() : value);
+    } catch (error) { return 'denied'; }
+  }
+
+  function loadTracker(win, config, bridge) {
+    var doc = win.document;
+    var tag = doc && doc.getElementById && doc.getElementById('hardalanalytics-tracker');
+    if (!tag || tag.dataset.loaded) return;
+
+    // The confirmation hook has already saved the order. Virgo reads location
+    // directly, starting with its automatic page view.
+    if (config.page === 'order-confirmation') {
+      try {
+        var url = new URL(win.location.href);
+        Array.from(url.searchParams.keys()).forEach(function (key) {
+          if (/(?:key|token)$|^(?:id_cart|email|password|passwd)$/i.test(key)) url.searchParams.delete(key);
+        });
+        if (url.href !== win.location.href) win.history.replaceState(win.history.state, '', url.href);
+      } catch (error) {
+        // Leave the purchase recoverable without loading Virgo on a sensitive URL.
+        return;
+      }
+    }
+
+    var script = doc.createElement('script');
+    script.async = true;
+    ['tenant-id', 'source-id', 'auto-track', 'spa'].forEach(function (name) {
+      script.setAttribute('data-' + name, tag.getAttribute('data-' + name));
+    });
+    bridge.prepare(script);
+    script.src = tag.dataset.src;
+    tag.dataset.loaded = '1';
+    doc.head.appendChild(script);
+  }
+
   function bridge(win, getHrd, http, schedule, options, delivery) {
     var config;
-    var decision = normalizeConsent(win.hardalAnalyticsConsent);
+    var decision = savedConsent(win);
     var pending = decision;
     var generation = 0;
     var started = false;
@@ -77,6 +115,13 @@
     var attempts = 0;
     var observed;
     var active = true;
+    var loading;
+
+    function prepare(script) {
+      loading = script;
+      if (savedConsent(win) === 'denied') decision = pending = 'denied';
+      if (decision) script.setAttribute('data-consent', decision);
+    }
 
     function identify(hrd) {
       if (!active || started || decision === 'denied' || pending || !config || !config.identify
@@ -99,6 +144,7 @@
     }
 
     function tracker() {
+      if (!active) return null;
       var hrd = getHrd();
       if (!hrd || typeof hrd.track !== 'function') return null;
       if (observed !== hrd && typeof hrd.consent === 'function') {
@@ -108,6 +154,14 @@
           decision = normalizeConsent(state);
           if (decision !== 'granted') invalidate();
           var result = original.apply(hrd, arguments);
+          if (result && typeof result.then === 'function') {
+            result.then(function () {
+              if (active && decision === 'denied' && readConsent(hrd) === 'granted') {
+                pending = 'denied';
+                poll();
+              }
+            }, function () {});
+          }
           if (decision === 'granted') identify(hrd);
           return result;
         };
@@ -145,6 +199,7 @@
       if (!next) return false;
       if (next !== decision || readConsent(getHrd()) !== next) {
         decision = pending = next;
+        if (loading) loading.setAttribute('data-consent', next);
         if (next === 'denied') invalidate();
         poll();
       }
@@ -160,10 +215,20 @@
     if (win.addEventListener) {
       win.addEventListener('pagehide', function () { active = false; invalidate(); });
       win.addEventListener('pageshow', function (event) {
-        if (event.persisted) { active = true; poll(); }
+        if (event.persisted) {
+          // A literal captured when this document loaded cannot prove a
+          // current grant after another page changed the CMP decision.
+          var source = Object.getOwnPropertyDescriptor(win, 'hardalAnalyticsConsent');
+          var live = source && (source.get || typeof source.value === 'function');
+          decision = pending = live ? savedConsent(win) || 'denied' : 'denied';
+          if (loading) loading.setAttribute('data-consent', decision);
+          active = true;
+          polling = false;
+          poll();
+        }
       });
     }
-    return { tracker, consent, boot: function (settings) { config = settings; poll(); } };
+    return { tracker, consent, prepare, boot: function (settings) { config = settings; poll(); } };
   }
-  return { bridge, normalizeConsent, readConsent, accountPayload, nonEmptyTraits };
+  return { loadTracker, bridge, normalizeConsent, readConsent, accountPayload, nonEmptyTraits };
 }));

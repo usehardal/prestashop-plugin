@@ -123,9 +123,9 @@ class HardalEventPayloadBuilder
      *
      * @return array<string, mixed>|null
      */
-    public function beginCheckout($currency, array $rows, $coupon = null, $discount = 0)
+    public function beginCheckout($currency, array $rows, $coupon = null, $discount = 0, $productsTotal = null)
     {
-        return $this->basket($currency, $rows, ['coupon' => $coupon, 'discount' => $discount]);
+        return $this->basket($currency, $rows, ['coupon' => $coupon, 'discount' => $discount, 'products' => $productsTotal]);
     }
 
     /**
@@ -237,6 +237,18 @@ class HardalEventPayloadBuilder
     private function basket($currency, array $rows, array $extra)
     {
         $currency = $this->currency($currency);
+        // With ROUND_TOTAL, PrestaShop stores fractional line amounts.
+        // Round cumulative amounts only if they reconcile to the recorded basket.
+        $totals = array_column($rows, 'total_price_tax_excl');
+        if (isset($extra['products']) && count(array_filter($totals, 'is_numeric')) === count($rows)
+            && $this->money(array_sum($totals)) === $this->money($extra['products'])) {
+            $sum = 0;
+            foreach ($rows as $index => $row) {
+                $prior = $this->money($sum);
+                $sum += $row['total_price_tax_excl'];
+                $rows[$index]['total_price_tax_excl'] = $this->money($sum) - $prior;
+            }
+        }
         $items = $this->items($rows, false, null);
         if ($currency === '' || $items === []) {
             return null;
@@ -288,6 +300,27 @@ class HardalEventPayloadBuilder
             }
             if (!$withIndex) {
                 unset($item['index']);
+                if (is_numeric($row['total_price_tax_excl'] ?? null) && $row['total_price_tax_excl'] >= 0) {
+                    $scale = $this->catalog->scale();
+                    $total = (int) round($row['total_price_tax_excl'] * $scale);
+                    $qty = $item['quantity'];
+                    $remainder = $total % $qty;
+                    foreach ([$qty - $remainder, $remainder] as $offset => $count) {
+                        if (!$count) {
+                            continue;
+                        }
+                        $part = $item;
+                        $part['price'] = (intdiv($total, $qty) + $offset) / $scale;
+                        $part['quantity'] = $count;
+                        $discount = $this->catalog->discount($row, $part['price']);
+                        unset($part['discount']);
+                        if ($discount !== null) {
+                            $part['discount'] = $discount;
+                        }
+                        $items[] = $part;
+                    }
+                    continue;
+                }
             }
             $items[] = $item;
         }

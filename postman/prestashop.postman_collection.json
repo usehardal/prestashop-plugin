@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Hardal PrestaShop storefront",
-    "description": "Local test shop only. Use the scope from the module config and the same session throughout. Run identity only with consent. Order acknowledgement and account consumption change test state.",
+    "description": "Local test shop only. Use the page scope and same session throughout. Only request identity with consent. Claim, resume and acknowledgement change test state. Use the latest event ID and receipt from the claim response.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -53,7 +53,7 @@
       ]
     },
     {
-      "name": "Consume pending events",
+      "name": "Claim pending events",
       "request": {
         "method": "POST",
         "url": "{{base}}/authevent?ajax=1",
@@ -158,6 +158,10 @@
             {
               "key": "price_quantity",
               "value": "1"
+            },
+            {
+              "key": "id_customization",
+              "value": "0"
             }
           ]
         }
@@ -202,7 +206,7 @@
       }
     },
     {
-      "name": "Confirmed order",
+      "name": "Cart quantities",
       "request": {
         "method": "POST",
         "url": "{{base}}/snapshot?ajax=1",
@@ -221,15 +225,33 @@
           "urlencoded": [
             {
               "key": "scope",
-              "value": "purchase"
-            },
+              "value": "quantities"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Resume a transferred claim",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/authevent?ajax=1",
+        "header": [
+          {
+            "key": "X-Requested-With",
+            "value": "XMLHttpRequest"
+          },
+          {
+            "key": "X-Hardal-Token",
+            "value": "{{csrf}}"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
             {
-              "key": "cart_id",
-              "value": "{{cart}}"
-            },
-            {
-              "key": "order_key",
-              "value": "{{orderKey}}"
+              "key": "resume",
+              "value": "{{receipt}}"
             }
           ]
         }
@@ -239,7 +261,7 @@
       "name": "Acknowledge tracker handoff",
       "request": {
         "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
+        "url": "{{base}}/authevent?ajax=1",
         "header": [
           {
             "key": "X-Requested-With",
@@ -254,24 +276,16 @@
           "mode": "urlencoded",
           "urlencoded": [
             {
-              "key": "scope",
-              "value": "purchase"
-            },
-            {
-              "key": "cart_id",
-              "value": "{{cart}}"
-            },
-            {
-              "key": "order_key",
-              "value": "{{orderKey}}"
-            },
-            {
               "key": "received",
               "value": "1"
             },
             {
-              "key": "transaction_id",
-              "value": "{{reference}}"
+              "key": "id",
+              "value": "{{eventId}}"
+            },
+            {
+              "key": "receipt",
+              "value": "{{receipt}}"
             }
           ]
         }

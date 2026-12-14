@@ -40,6 +40,8 @@ abstract class HardalAjaxController extends ModuleFrontController
                     $result = ['ok' => true, 'token' => $token];
                 } elseif (hash_equals($token, $_SERVER['HTTP_X_HARDAL_TOKEN'] ?? '')) {
                     $result = $this->responseBody();
+                } elseif (!empty($_SERVER['HTTP_X_HARDAL_TOKEN'])) {
+                    $result['error'] = 'token';
                 }
             }
         } catch (Throwable $error) {

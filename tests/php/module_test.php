@@ -299,10 +299,13 @@ check($module->purchaseSnapshot($order, 13, 'fixture') === null, 'unknown curren
 
 $module->hookActionCustomerAccountAdd([]);
 $module->hookActionAuthentication([]);
-check($module->consumeAuthEvent() === 'sign_up', 'registration is sign_up even when login also fires');
-check($module->consumeAuthEvent() === null, 'the auth flag is consumed once');
+$signup = $module->claimDeliveries()['events'];
+check(count($signup) === 1 && $signup[0]['name'] === 'sign_up', 'registration is sign_up even when login also fires');
+check($module->claimDeliveries()['events'] === [], 'active signup lease excludes second reader');
+check($module->acknowledgeDelivery($signup[0]['id'], $signup[0]['receipt']), 'signup acknowledged');
+$module = new Hardalanalytics();
 $module->hookActionAuthentication([]);
-check($module->consumeAuthEvent() === 'login', 'a later login is login');
+check($module->claimDeliveries()['events'][0]['name'] === 'login', 'a later login is login');
 
 $module = configuredModule();
 $module->context->controller = new AdminModulesController();
@@ -334,7 +337,8 @@ require_once dirname(__DIR__, 2) . '/hardalanalytics/upgrade/upgrade-1.0.2.php';
 $module = configuredModule();
 $upgrade = new Hardalanalytics();
 check(upgrade_module_1_0_2($upgrade) && $module->hooks === $upgrade->hooks, 'upgrade and install register identical hooks');
-check($module->version === '1.0.2', 'upgrade matches module version');
+require_once dirname(__DIR__, 2) . '/hardalanalytics/upgrade/upgrade-1.0.3.php';
+check(upgrade_module_1_0_3($module) && $module->version === '1.0.3', 'upgrade matches module version');
 Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 0);
 $config = configFromHtml($module->hookDisplayHeader([]));
 check(!$config['identify'] && !$config['identityUrl'], 'disabled identity survives ready normalization');
@@ -385,10 +389,10 @@ check_eq(Configuration::$readShop, 2, 'configuration follows shop context');
 
 $module = configuredModule();
 $module->hookActionCustomerAccountAdd(['newCustomer' => (object) ['is_guest' => 1]]);
-check($module->consumeAuthEvent() === null, 'guest checkout is not sign_up');
+check($module->claimDeliveries()['events'] === [], 'guest checkout is not sign_up');
 $module->hookActionAuthentication([]);
 $module->context->shop->id = 2;
-check($module->consumeAuthEvent() === null, 'auth flag stays in originating shop');
+check($module->claimDeliveries()['events'] === [], 'auth flag stays in originating shop');
 Shop::$contexts = [];
 $module = configuredModule();
 $module->uninstall();

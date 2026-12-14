@@ -6,6 +6,12 @@ if (!defined('_PS_VERSION_')) {
 
 trait HardalProducts
 {
+    public function pricesVisible()
+    {
+        return Configuration::showPrices()
+            && (!Configuration::isCatalogMode() || Configuration::get('PS_CATALOG_MODE_WITH_PRICES'));
+    }
+
     public function buildListedProducts($listId, $listName, $encodedPairs, &$productKeys = null)
     {
         if (!$this->shouldOutput()) {
@@ -25,7 +31,7 @@ trait HardalProducts
         return $this->builder()->viewItemList($listId, $listName, $rows);
     }
 
-    public function buildAddToCartPayload($idProduct, $idProductAttribute, $quantity, $priceQuantity = 0)
+    public function buildAddToCartPayload($idProduct, $idProductAttribute, $quantity, $priceQuantity = 0, $customization = 0, &$missingLine = null)
     {
         if (!$this->shouldOutput()) {
             return null;
@@ -36,6 +42,16 @@ trait HardalProducts
             return null;
         }
 
+        if ($customization) {
+            $line = $this->customizedLine($idProduct, $idProductAttribute, $customization);
+            if (!$line || $this->cartUnitPriceExclTax($line) === null) {
+                $missingLine = true;
+                return null;
+            }
+            $row['price_tax_excl'] = $this->cartUnitPriceExclTax($line);
+            $row['regular_price_tax_excl'] = $line['price_without_reduction_without_tax'] ?? null;
+        }
+
         return $this->builder()->addToCart($this->currencyIso(), $row, (int) $quantity);
     }
 
@@ -44,7 +60,7 @@ trait HardalProducts
         $idProduct = (int) $idProduct;
         $idProductAttribute = (int) $idProductAttribute;
         $quantity = (int) $quantity;
-        if ($idProduct < 1 || $quantity < 1 || !class_exists('Product')) {
+        if (!$this->pricesVisible() || $idProduct < 1 || $quantity < 1 || !class_exists('Product')) {
             return null;
         }
 
@@ -124,6 +140,12 @@ trait HardalProducts
         return $row;
     }
 
+    private function visibleCategory($category)
+    {
+        return $this->isLoaded($category) && $category->active && $category->isAssociatedToShop()
+            && $category->checkAccess((int) ($this->context->customer->id ?? 0));
+    }
+
     private function categoryName($product)
     {
         if (!isset($product->id_category_default) || !(int) $product->id_category_default || !class_exists('Category')) {
@@ -132,7 +154,7 @@ trait HardalProducts
 
         $langId = isset($this->context->language->id) ? (int) $this->context->language->id : null;
         $category = new Category((int) $product->id_category_default, $langId);
-        if (!$this->isLoaded($category)) {
+        if (!$this->visibleCategory($category)) {
             return '';
         }
 
@@ -219,6 +241,9 @@ trait HardalProducts
                 continue;
             }
             $category = new Category($id, $langId);
+            if (!$this->visibleCategory($category)) {
+                continue;
+            }
             $name = $this->localizedName(isset($category->name) ? $category->name : '');
             if ($name !== '') {
                 $names[] = $name;
@@ -268,7 +293,23 @@ trait HardalProducts
             (int) $idProductAttribute > 0 ? (int) $idProductAttribute : null
         );
 
-        return is_string($url) ? $url : '';
+        if (!is_string($url)) {
+            return '';
+        }
+        // Keep routing identifiers on shops without friendly URLs.
+        $base = preg_split('/[?#]/', $url, 2)[0];
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        $route = [];
+        foreach (['id_product', 'id_product_attribute'] as $field) {
+            if (isset($query[$field]) && is_numeric($query[$field])) {
+                $route[$field] = (int) $query[$field];
+            }
+        }
+        if (($query['controller'] ?? '') === 'product') {
+            $route['controller'] = 'product';
+        }
+
+        return $base . ($route ? '?' . http_build_query($route) : '');
     }
 
     private function parseProductPairs($encoded)

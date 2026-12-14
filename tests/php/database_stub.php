@@ -5,23 +5,72 @@ define('_DB_PREFIX_', 'ps_');
 class Db
 {
     private static $instance;
-    private $pending = [];
-    private $destination;
+    public const INSERT_IGNORE = 2;
+    public $rows = [];
+    public $legacyTable = false;
+    public $migrationFails = false;
+    private $before;
+    private $affected;
 
     public static function getInstance()
     {
         return self::$instance ?? (self::$instance = new self());
     }
 
+    public function insert($table, $data, $null, $cache, $type)
+    {
+        $id = $data['event_id'];
+        if (!isset($this->rows[$id])) {
+            $this->rows[$id] = $data + ['done' => 0, 'lease_end' => 0, 'receipt' => ''];
+        }
+
+        return true;
+    }
+
+    private function matches($where, $row)
+    {
+        foreach (['owner_id', 'destination', 'event_id', 'receipt'] as $field) {
+            if (preg_match("/$field = '([a-f0-9]+)'/", $where, $match) && $row[$field] !== $match[1]) {
+                return false;
+            }
+        }
+
+        return !(strpos($where, 'done = 1') !== false && !$row['done'])
+            && !(strpos($where, 'done = 0') !== false && $row['done'])
+            && !(strpos($where, 'lease_end <=') !== false && $row['lease_end'] > time())
+            && $row['expires'] > time();
+    }
+
     public function execute($sql)
     {
-        if (strpos($sql, 'INSERT IGNORE') === 0 && strpos($sql, '(17,1,7,') !== false) {
-            preg_match('/[a-f0-9]{64}/', $sql, $match);
-            $this->destination = $match[0] ?? '';
-            $this->pending = [['id_order_slip' => 17]];
+        $this->affected = 0;
+        if (strpos($sql, 'INSERT IGNORE INTO `ps_hardal_delivery`') === 0) {
+            return !$this->migrationFails;
         }
-        if (strpos($sql, 'DELETE FROM') === 0 && strpos($sql, 'id_order_slip = 17') !== false) {
-            $this->pending = [];
+        if ($sql === 'DROP TABLE `ps_hardal_refund`') {
+            $this->legacyTable = false;
+        }
+        if ($sql === 'START TRANSACTION') {
+            $this->before = Configuration::$store;
+        } elseif ($sql === 'ROLLBACK') {
+            Configuration::$store = $this->before;
+        } elseif (strpos($sql, 'UPDATE') === 0) {
+            list($set, $where) = explode(' WHERE ', $sql);
+            foreach ($this->rows as &$row) {
+                if (!$this->matches($where, $row)) {
+                    continue;
+                }
+                if (preg_match("/receipt = '([a-f0-9]+)'/", $set, $match)) {
+                    $row['receipt'] = $match[1];
+                }
+                if (preg_match('/lease_end = ([0-9]+)/', $set, $match)) {
+                    $row['lease_end'] = (int) $match[1];
+                }
+                if (strpos($set, 'done = 1') !== false) {
+                    $row['done'] = 1;
+                }
+                ++$this->affected;
+            }
         }
 
         return true;
@@ -29,13 +78,32 @@ class Db
 
     public function executeS($sql)
     {
-        return $this->destination && strpos($sql, $this->destination) !== false
-            && strpos($sql, 'id_customer = 7 AND id_shop = 1') !== false ? $this->pending : [];
+        if (strpos($sql, 'SHOW TABLES') === 0) {
+            return $this->legacyTable ? [['ps_hardal_refund']] : [];
+        }
+        $rows = [];
+        foreach ($this->rows as $row) {
+            if ($this->matches($sql, $row)) {
+                $rows[] = $row;
+            }
+        }
+        usort($rows, function ($a, $b) {
+            return ($a['lease_end'] <=> $b['lease_end']) ?: ($b['object_id'] <=> $a['object_id']);
+        });
+
+        return array_slice($rows, 0, 11);
+    }
+
+    public function getRow($sql)
+    {
+        $rows = $this->executeS($sql);
+
+        return $rows ? $rows[0] : false;
     }
 
     public function Affected_Rows()
     {
-        return 1;
+        return $this->affected;
     }
 }
 
@@ -47,7 +115,7 @@ class OrderSlip
 
     public function __construct($id)
     {
-        $this->id = $id;
+        $this->id = $id >= 100 ? 0 : $id;
     }
 }
 
@@ -57,6 +125,11 @@ class Shop
     public const CONTEXT_GROUP = 2;
     public const CONTEXT_SHOP = 1;
     public static $contexts = [];
+
+    public static function getGroupFromShop($id, $asId)
+    {
+        return 9;
+    }
 
     public static function isFeatureActive()
     {

@@ -11,7 +11,7 @@ $tag = $builder->renderTag(
     true,
     false
 );
-check($tag === '<script async src="https://analytics.example.com/tracker.js" data-tenant-id="a&quot;b&lt;c&gt;" data-source-id="d&amp;e" data-auto-track="true" data-spa="false"></script>', 'attributes are escaped and switches match');
+check($tag === '<script type="application/json" id="hardalanalytics-tracker" data-src="https://analytics.example.com/tracker.js" data-tenant-id="a&quot;b&lt;c&gt;" data-source-id="d&amp;e" data-auto-track="true" data-spa="false"></script>', 'attributes are escaped and switches match');
 check(strpos($tag, 'data-consent') === false, 'the tag does not set data-consent');
 check(substr_count($tag, '<script') === 1, 'renderTag emits one script tag');
 

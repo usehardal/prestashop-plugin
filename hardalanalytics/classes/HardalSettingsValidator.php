@@ -161,7 +161,7 @@ class HardalSettingsValidator
             return ['ok' => false, 'error' => 'invalid'];
         }
 
-        return ['ok' => true, 'value' => $value];
+        return ['ok' => true, 'value' => strtolower($value)];
     }
 
     /**

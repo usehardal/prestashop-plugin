@@ -21,8 +21,9 @@ trait HardalConfiguration
 
             if ($result['valid']) {
                 $result['settings']['identify'] = $this->validator->submittedSwitch(Tools::getValue(self::KEY_IDENTIFY));
-                $this->persistSettings($result['settings']);
-                $html .= $this->displayConfirmation($this->l('Settings saved.'));
+                $html .= $this->persistSettings($result['settings'])
+                    ? $this->displayConfirmation($this->l('Settings saved.'))
+                    : $this->displayError($this->l('Settings could not be saved.'));
             } else {
                 $messages = [];
                 foreach ($result['errors'] as $code) {
@@ -56,12 +57,34 @@ trait HardalConfiguration
 
     private function persistSettings(array $settings)
     {
-        Configuration::updateValue(self::KEY_DOMAIN, $settings['tracking_domain']);
-        Configuration::updateValue(self::KEY_TENANT, $settings['tenant_id']);
-        Configuration::updateValue(self::KEY_SOURCE, $settings['source_id']);
-        Configuration::updateValue(self::KEY_AUTO, !empty($settings['auto_track']) ? 1 : 0);
-        Configuration::updateValue(self::KEY_SPA, !empty($settings['spa']) ? 1 : 0);
-        Configuration::updateValue(self::KEY_IDENTIFY, !empty($settings['identify']) ? 1 : 0);
+        $values = [
+            self::KEY_DOMAIN => $settings['tracking_domain'],
+            self::KEY_TENANT => $settings['tenant_id'],
+            self::KEY_SOURCE => $settings['source_id'],
+            self::KEY_AUTO => (int) $settings['auto_track'],
+            self::KEY_SPA => (int) $settings['spa'],
+            self::KEY_IDENTIFY => (int) $settings['identify'],
+        ];
+        $db = Db::getInstance();
+        try {
+            if (!$db->execute('START TRANSACTION')) {
+                return false;
+            }
+            foreach ($values as $key => $value) {
+                if (!Configuration::updateValue($key, $value)) {
+                    throw new RuntimeException();
+                }
+            }
+            if ($db->execute('COMMIT')) {
+                return true;
+            }
+        } catch (Throwable $error) {
+            // The form reports the failure without leaking database errors.
+        }
+        $db->execute('ROLLBACK');
+        Configuration::loadConfiguration();
+
+        return false;
     }
 
     private function translateError($code)

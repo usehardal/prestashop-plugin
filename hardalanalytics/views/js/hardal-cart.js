@@ -133,7 +133,7 @@
     return null;
   }
 
-  function findCartProduct(cart, idProduct, idAttribute) {
+  function findCartProduct(cart, idProduct, idAttribute, customization) {
     var products = cartProducts(cart);
     if (!products) {
       return null;
@@ -149,7 +149,7 @@
       var attr = product.id_product_attribute != null
         ? Number(product.id_product_attribute)
         : (product.product_attribute_id != null ? Number(product.product_attribute_id) : 0);
-      if (attr === targetAttr) {
+      if (attr === targetAttr && Number(product.id_customization || 0) === Number(customization || 0)) {
         return product;
       }
     }
@@ -191,8 +191,9 @@
     if (!(Number(idProduct) > 0)) return null;
     var idProductAttribute = reason.idProductAttribute || reason.id_product_attribute || (event.resp && event.resp.id_product_attribute) || 0;
     var products = updatedProducts(event);
-    var before = findCartProduct(previous, idProduct, idProductAttribute);
-    var product = findCartProduct(products, idProduct, idProductAttribute);
+    var customization = reason.idCustomization || reason.id_customization || (event.resp && event.resp.id_customization) || 0;
+    var before = findCartProduct(previous, idProduct, idProductAttribute, customization);
+    var product = findCartProduct(products, idProduct, idProductAttribute, customization);
     var adding = expected === 'add_to_cart';
     var oldQty = before ? Number(before.quantity) : 0;
     // CartController returns the resulting line total. A deleted line can be absent entirely.
@@ -216,7 +217,7 @@
     if (product) {
       var unit = taxExcludedUnit(product);
       var name = product.name || product.product_name || '';
-      if (unit !== null && name && currency) {
+      if (unit !== null && name && currency && (product.show_price == null || Number(product.show_price))) {
         var draft = {
           item_id: itemIdFromProduct(product, idProduct),
           item_name: name,
@@ -233,13 +234,13 @@
           draft.item_variant = String(product.attributes_small);
         }
         if (product.url) {
-          draft.item_url = String(product.url);
+          draft.item_url = String(product.url).split(/[?#]/)[0];
         }
         fallback = buildCommercePayload(currency, [draft], null, precision);
       }
     }
     return {
-      idProduct: idProduct,
+      idProduct: idProduct, idCustomization: customization,
       idProductAttribute: idProductAttribute,
       quantity: quantity,
       priceQuantity: (adding ? newQty : oldQty) || quantity,
@@ -270,6 +271,7 @@
       + '&id_product_attribute=' + encodeURIComponent(parsed.idProductAttribute || 0)
       + '&quantity=' + encodeURIComponent(parsed.quantity)
       + '&ajax=1';
+    if (parsed.idCustomization) full += '&id_customization=' + encodeURIComponent(parsed.idCustomization);
     if (parsed.priceQuantity) full += '&price_quantity=' + encodeURIComponent(parsed.priceQuantity);
     if (parsed.attributes) full += '&attributes=' + encodeURIComponent(parsed.attributes);
     return Promise.resolve(http(full)).then(function (body) {
@@ -280,7 +282,9 @@
       if (isTrackablePayload(body)) {
         return body;
       }
-      throw new Error('snapshot');
+      var error = new Error('snapshot');
+      error.denied = body && body.denied;
+      throw error;
     });
   }
 
@@ -295,8 +299,8 @@
       return requestSnapshot(config.snapshotUrl, parsed, http).then(function (payload) {
         queue.enqueue(name, payload);
         return true;
-      }).catch(function () {
-        if (parsed.fallback) {
+      }).catch(function (error) {
+        if (!error.denied && parsed.fallback) {
           queue.enqueue(name, parsed.fallback);
           return true;
         }
@@ -348,42 +352,58 @@
         config.precision = ps.currency.precision;
       }
       var previous = copyProducts(cartProducts(ps.cart));
+      var restoring;
+      if (win.addEventListener) win.addEventListener('pageshow', function (event) {
+        if (!event.persisted || !config.snapshotUrl) return;
+        var request = http(config.snapshotUrl, { scope: 'quantities' }).then(function (body) {
+          if (restoring === request) previous = body.ok ? body.products : null;
+        }).catch(function () { if (restoring === request) previous = null; });
+        restoring = request;
+      });
       ps.on('updateCart', function (event) {
-        if (!event || !event.reason || cartFailed(event.resp)) return;
-        var reason = event.reason;
+        if (restoring) {
+          var request = restoring;
+          request.then(function () {
+            if (restoring === request) update(event);
+          });
+        } else update(event);
+      });
+      function update(event) {
+        if (!event || cartFailed(event.resp)) return;
+        var reason = event.reason || {};
+        var resp = event.resp || {};
         var action = reason.linkAction;
-        event = Object.assign({}, event, { reason: Object.assign({}, reason, {
-          idProduct: reason.idProduct || reason.id_product || (event.resp && event.resp.id_product),
-          idProductAttribute: reason.idProductAttribute || reason.id_product_attribute
-            || (event.resp && event.resp.id_product_attribute) || 0,
-        }) });
-        if (action === 'update-quantity' && event.resp) {
-          var old = findCartProduct(previous, event.reason.idProduct, event.reason.idProductAttribute);
-          if (old && event.resp.quantity != null) {
-            event = Object.assign({}, event, { reason: Object.assign({}, event.reason, {
-              linkAction: Number(event.resp.quantity) > Number(old.quantity) ? 'add-to-cart' : 'remove-from-cart',
-            }) });
-          }
+        var id = resp.id_product || reason.idProduct || reason.id_product;
+        var attr = resp.id_product_attribute != null ? resp.id_product_attribute
+          : reason.idProductAttribute || reason.id_product_attribute || 0;
+        var custom = resp.id_customization != null ? resp.id_customization
+          : reason.idCustomization || reason.id_customization || 0;
+        if (!id) return;
+        var line = findCartProduct(previous, id, attr, custom);
+        if ((!action || action === 'update-quantity') && previous && resp.quantity != null) {
+          action = Number(resp.quantity) > Number(line ? line.quantity : 0) ? 'add-to-cart' : 'remove-from-cart';
         }
+        event = { resp: resp, reason: Object.assign({}, reason, {
+          idProduct: id, idProductAttribute: attr, idCustomization: custom, linkAction: action,
+        }) };
         onUpdateCart(event, config, queue, http, previous);
         var products = updatedProducts(event);
         if (products) {
           previous = copyProducts(products);
         } else if (event.reason && event.reason.idProduct != null) {
           // Hummingbird can emit a raw fetch Response for a deletion.
-          var line = findCartProduct(previous, event.reason.idProduct, event.reason.idProductAttribute);
           if (line && (action === 'delete-from-cart' || (action === 'remove-from-cart' && !(event.resp && event.resp.quantity)))) {
             previous.splice(previous.indexOf(line), 1);
           } else if (event.resp && event.resp.quantity != null) {
             if (!line) {
               previous = previous || [];
-              line = { id_product: event.reason.idProduct, id_product_attribute: event.reason.idProductAttribute };
+              line = { id_product: id, id_product_attribute: attr, id_customization: custom };
               previous.push(line);
             }
             line.quantity = event.resp.quantity;
           }
         }
-      });
+      }
       cartBound = true;
       return true;
     }

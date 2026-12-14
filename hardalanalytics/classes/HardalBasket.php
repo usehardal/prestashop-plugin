@@ -6,15 +6,52 @@ if (!defined('_PS_VERSION_')) {
 
 trait HardalBasket
 {
-    public function buildCartSnapshot()
+    private function currentCart()
     {
-        if (!$this->shouldOutput()) {
+        $cart = $this->context->cart;
+        if (!$this->shouldOutput() || !$cart
+            || (!empty($cart->id_customer) && (int) $cart->id_customer !== (int) ($this->context->customer->id ?? 0))
+            || (!empty($cart->id_shop) && (int) $cart->id_shop !== (int) $this->context->shop->id)) {
             return null;
         }
 
-        $cart = $this->context->cart;
-        if (!$cart || (!empty($cart->id_customer) && (int) $cart->id_customer !== (int) ($this->context->customer->id ?? 0))
-            || (!empty($cart->id_shop) && (int) $cart->id_shop !== (int) $this->context->shop->id)) {
+        return $cart;
+    }
+
+    public function cartQuantities()
+    {
+        $cart = $this->currentCart();
+        $products = [];
+        foreach ($cart ? $cart->getProducts() : [] as $line) {
+            $products[] = [
+                'id_product' => (int) $line['id_product'],
+                'id_product_attribute' => (int) ($line['id_product_attribute'] ?? 0),
+                'id_customization' => (int) ($line['id_customization'] ?? 0),
+                'quantity' => (int) $line['cart_quantity'],
+            ];
+        }
+
+        return $products;
+    }
+
+    private function customizedLine($id, $attribute, $customization)
+    {
+        $cart = $this->currentCart();
+        foreach ($cart ? $cart->getProducts() : [] as $line) {
+            if ((int) $line['id_product'] === (int) $id
+                && (int) ($line['id_product_attribute'] ?? 0) === (int) $attribute
+                && (int) ($line['id_customization'] ?? 0) === (int) $customization) {
+                return $line;
+            }
+        }
+
+        return null;
+    }
+
+    public function buildCartSnapshot()
+    {
+        $cart = $this->currentCart();
+        if (!$cart || !$this->pricesVisible()) {
             return null;
         }
         $currency = $this->context->currency;
@@ -24,14 +61,11 @@ trait HardalBasket
         if (empty($currency->iso_code)) {
             return null;
         }
-        $discount = 0;
-        if (method_exists($cart, 'getOrderTotal')) {
-            $discount = $cart->getOrderTotal(false, Cart::ONLY_PRODUCTS)
-                - $cart->getOrderTotal(false, Cart::BOTH_WITHOUT_SHIPPING);
-        }
+        $products = $cart->getOrderTotal(false, Cart::ONLY_PRODUCTS);
+        $discount = $products - $cart->getOrderTotal(false, Cart::BOTH_WITHOUT_SHIPPING);
 
         return $this->builder($currency)->beginCheckout(
-            $currency->iso_code, $this->rowsFromCart(), $this->couponFromCart($cart), $discount
+            $currency->iso_code, $this->rowsFromCart(), $this->couponFromCart($cart), $discount, $products
         );
     }
 
@@ -48,7 +82,7 @@ trait HardalBasket
             return null;
         }
         $reference = trim((string) $order->reference);
-        $record = (int) $order->id_shop . ':' . $reference;
+        $record = substr(hash('sha256', $this->trackingScope()), 0, 16) . ':' . $reference;
         if (!$reference || $this->purchaseAlreadyRecorded($record)) {
             return null;
         }
@@ -125,6 +159,9 @@ trait HardalBasket
             if (!is_array($product)) {
                 continue;
             }
+            if (isset($product['show_price']) && !$product['show_price']) {
+                return [];
+            }
             $idProduct = isset($product['id_product']) ? (int) $product['id_product'] : 0;
             $idAttribute = isset($product['id_product_attribute']) ? (int) $product['id_product_attribute'] : 0;
             $row = [
@@ -132,6 +169,7 @@ trait HardalBasket
                 'id_product_attribute' => $idAttribute,
                 'reference' => isset($product['reference']) ? $product['reference'] : '',
                 'name' => isset($product['name']) ? $product['name'] : '',
+                'total_price_tax_excl' => $product['total'] ?? null,
                 'price_tax_excl' => $this->cartUnitPriceExclTax($product),
                 'quantity' => isset($product['cart_quantity']) ? $product['cart_quantity'] : (isset($product['quantity']) ? $product['quantity'] : 1),
                 'category_name' => isset($product['category_name']) ? $product['category_name'] : (isset($product['category']) ? $product['category'] : ''),
@@ -205,13 +243,18 @@ trait HardalBasket
                 'reference' => $enriched['reference'],
                 'name' => isset($product['product_name']) ? $product['product_name'] : (isset($product['name']) ? $product['name'] : ''),
                 'price_tax_excl' => $unit,
+                'total_price_tax_excl' => $product['total_price_tax_excl'] ?? null,
                 'quantity' => isset($product['product_quantity']) ? $product['product_quantity'] : (isset($product['quantity']) ? $product['quantity'] : 1),
                 'category_name' => $enriched['category'],
                 'manufacturer_name' => $enriched['brand'],
                 'url' => $this->productUrl($idProduct, $idAttribute),
                 'variant' => $this->variantFor($idProduct, $idAttribute),
             ];
-            if (isset($product['reduction_amount_tax_excl']) && is_numeric($product['reduction_amount_tax_excl'])) {
+            if (isset($product['original_product_price']) && $product['original_product_price'] > $unit) {
+                $row['regular_price_tax_excl'] = (float) $product['original_product_price'];
+            } elseif (!empty($product['reduction_percent']) && $product['reduction_percent'] < 100) {
+                $row['regular_price_tax_excl'] = $unit / (1 - $product['reduction_percent'] / 100);
+            } elseif (!empty($product['reduction_amount_tax_excl'])) {
                 $row['discount'] = (float) $product['reduction_amount_tax_excl'];
             }
             $rows[] = $row;
@@ -247,6 +290,7 @@ trait HardalBasket
         }
 
         return [
+            'products' => $order->total_products ?? null,
             'discount' => max(0, $discount),
             'tax' => $tax,
             'shipping' => max(0, $shipping),

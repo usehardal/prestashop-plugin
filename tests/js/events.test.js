@@ -29,6 +29,7 @@ function memoryStorage(seed) {
     getItem(key) {
       return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
     },
+    removeItem(key) { delete data[key]; },
     setItem(key, value) {
       data[key] = String(value);
     },
@@ -128,6 +129,8 @@ async function main() {
   guard.markSent('XKBKNABJK');
   check(local.getItem(hardal.storageKey('XKBKNABJK')) === '1', 'purchase is stored in localStorage');
   check(session.getItem(hardal.storageKey('XKBKNABJK')) === '1', 'purchase is stored in sessionStorage');
+  for (let i = 0; i < hardal.LIMIT; ++i) guard.markSent('entry-' + i);
+  check(!guard.alreadySent('XKBKNABJK') && guard.alreadySent('entry-99'), 'persistent receipt history is bounded');
   const sessionOnly = hardal.createPurchaseGuard({
     localStorage: memoryStorage(),
     sessionStorage: memoryStorage({ [hardal.storageKey('ORD-2')]: '1' }),
@@ -201,6 +204,12 @@ async function main() {
   });
   check(queued[0].payload.value === 20, 'a failed snapshot falls back to the tax-excluded cart price');
 
+  queued.length = 0;
+  await hardal.onUpdateCart(hatEvent('add-to-cart', 1, 1), {
+    currency: 'EUR', snapshotUrl: '/snapshot',
+  }, lineQueue, async () => ({ ok: false, denied: true }));
+  check(!queued.length, 'price denial prevents fallback to cached numeric price');
+
   const formatted = hatEvent('add-to-cart', 1, 1);
   delete formatted.reason.cart.products[0].price_with_reduction_without_tax;
   formatted.reason.cart.products[0].price = '€12.00';
@@ -229,7 +238,7 @@ async function main() {
     schedule: (fn) => win._timers.push(fn),
     http: async (url) => {
       if (String(url).indexOf('authevent') !== -1) {
-        return { ok: true, event: 'login' };
+        return { ok: true, events: [{ name: 'login', id: 'login1', receipt: 'claim', ttl: 58, payload: { method: 'PrestaShop' } }] };
       }
       if (String(url).indexOf('identity') !== -1) {
         return { ok: true, userId: '7', traits: { email: 'alex@example.com', firstName: 'Alex', phone: '' } };
@@ -419,7 +428,7 @@ async function main() {
   ], 'one initial listing and search, with click and quick view using the late map');
   tracked.length = 0;
   handlers.updateProductList();
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   handlers.click({ target: links[1] });
   checkDeep(tracked, [
     ['view_item_list', refreshed],
@@ -431,7 +440,7 @@ async function main() {
     http: async () => ({ ok: true, payload: refreshed, productKeys: ['4:7', '3:0'] }),
   }).boot(listingConfig);
   handlers.updateProductList();
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   handlers.click({ target: links[1] });
   handlers.clickQuickView({ id_product: 3, id_product_attribute: 8 });
   handlers.clickQuickView({ idProduct: 5 });
@@ -495,6 +504,7 @@ async function main() {
   blocked._flush();
   blocked._flush();
   checkDeep(delayed, ['denied', 'view_item', 'purchase'], 'latest consent precedes late tracker drain even with denied getters');
+  check(!late.trackPurchase(purchasePayload) && delayed.length === 3, 'blocked storage suppresses purchase after handoff');
   check(hardal.normalizeConsent({ accepted: 'false' }) !== 'granted', 'string false cannot authorize identity');
   check(hardal.normalizeConsent({ accepted: true, analytics_storage: 'denied' }) === 'denied', 'analytics choice takes priority');
   checkDeep(hardal.nonEmptyTraits({ phone: '+33 10', country: 'FR' }), { phone: 3310, country: 'FR' }, 'phone uses numeric contract');
@@ -503,6 +513,9 @@ async function main() {
   check(stalled.pending().length <= 100, 'unavailable tracker backlog is bounded');
   updateCart({ reason: deletion, resp: { ok: true } });
   checkDeep(requests, [1, 3, 4, 4], 'duplicate deletion has no delta');
+  await require('./privacy.cjs')({ hardal, check, checkDeep, fakeWindow });
+  await require('./recovery.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload });
+  await require('./delivery.cjs')({ hardal, check, checkDeep, fakeWindow, viewPayload });
   await require('./storefront.cjs')({ hardal, check, checkDeep, fakeWindow, hatEvent, viewPayload, listingConfig });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');

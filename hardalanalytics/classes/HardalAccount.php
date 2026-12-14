@@ -18,40 +18,15 @@ trait HardalAccount
         }
     }
 
+    private $registered = false;
+
     private function rememberAuthEvent($event)
     {
-        $cookie = isset($this->context->cookie) ? $this->context->cookie : null;
-        if (!is_object($cookie)) {
+        if ($event === 'login' && $this->registered) {
             return;
         }
-        $key = self::AUTH_COOKIE . '_' . (int) $this->context->shop->id;
-        $current = isset($cookie->{$key}) ? (string) $cookie->{$key} : '';
-        if ($event === 'login' && $current === 'sign_up') {
-            return;
-        }
-        $cookie->{$key} = $event;
-        if (method_exists($cookie, 'write')) {
-            $cookie->write();
-        }
-    }
-
-    public function consumeAuthEvent()
-    {
-        $cookie = isset($this->context->cookie) ? $this->context->cookie : null;
-        $key = self::AUTH_COOKIE . '_' . (int) $this->context->shop->id;
-        if (!is_object($cookie) || empty($cookie->{$key})) {
-            return null;
-        }
-        $event = (string) $cookie->{$key};
-        $cookie->{$key} = '';
-        if (method_exists($cookie, 'write')) {
-            $cookie->write();
-        }
-        if ($event !== 'login' && $event !== 'sign_up') {
-            return null;
-        }
-
-        return $event;
+        $this->registered = $event === 'sign_up';
+        $this->remember($event);
     }
 
     public function buildIdentity()
@@ -158,34 +133,6 @@ trait HardalAccount
             || (int) $params['customerId'] !== (int) ($this->context->customer->id ?? 0)) {
             return;
         }
-        $key = $this->wishlistKey();
-        $cookie = $this->context->cookie;
-        $pairs = $this->parseProductPairs($cookie->{$key} ?? '');
-        $pairs[] = [(int) $params['idProduct'], (int) ($params['idProductAttribute'] ?? 0)];
-        $cookie->{$key} = implode(',', array_map(function ($pair) {
-            return implode('-', $pair);
-        }, array_slice($pairs, -10)));
-        $cookie->write();
-    }
-
-    private function wishlistKey()
-    {
-        return 'hardal_wish_' . (int) $this->context->shop->id . '_' . (int) $this->context->customer->id;
-    }
-
-    public function consumeWishlist()
-    {
-        if (empty($this->context->customer->id) || !$this->context->customer->isLogged()) {
-            return [];
-        }
-        $key = $this->wishlistKey();
-        $cookie = $this->context->cookie;
-        $pairs = $this->parseProductPairs($cookie->{$key} ?? '');
-        if ($pairs) {
-            unset($cookie->{$key});
-            $cookie->write();
-        }
-
-        return $pairs;
+        $this->remember('add_to_wishlist', $params['idProduct'], $params['idProductAttribute'] ?? 0);
     }
 }

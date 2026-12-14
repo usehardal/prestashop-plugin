@@ -26,10 +26,11 @@ require_once __DIR__ . '/classes/HardalProducts.php';
 require_once __DIR__ . '/classes/HardalAccount.php';
 require_once __DIR__ . '/classes/HardalBasket.php';
 require_once __DIR__ . '/classes/HardalRefunds.php';
+require_once __DIR__ . '/classes/HardalDelivery.php';
 
 class Hardalanalytics extends Module
 {
-    use HardalConfiguration, HardalProducts, HardalAccount, HardalBasket, HardalRefunds;
+    use HardalConfiguration, HardalProducts, HardalAccount, HardalBasket, HardalRefunds, HardalDelivery;
 
     private const HOOKS = [
         'displayHeader', 'displayBeforeBodyClosingTag', 'displayOrderConfirmation',
@@ -45,7 +46,6 @@ class Hardalanalytics extends Module
     public const KEY_IDENTIFY = 'HARDALANALYTICS_IDENTIFY';
     public const PURCHASE_COOKIE = 'hardalanalytics_purchases';
     public const PURCHASE_SESSION = 'hardalanalytics_purchases';
-    public const AUTH_COOKIE = 'hardalanalytics_auth_event';
 
     /** @var HardalSettingsValidator */
     private $validator;
@@ -61,13 +61,14 @@ class Hardalanalytics extends Module
 
     private const LISTING_PAGES = ['category', 'search', 'manufacturer', 'supplier', 'new-products', 'best-sales', 'prices-drop'];
 
-    private ?array $pendingListingSettings = null;
+    /** @var array|null */
+    private $pendingListingSettings = null;
 
     public function __construct()
     {
         $this->name = 'hardalanalytics';
         $this->tab = 'analytics_stats';
-        $this->version = '1.0.2';
+        $this->version = '1.0.3';
         $this->author = 'Hardal';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -151,12 +152,12 @@ class Hardalanalytics extends Module
             }
         }
 
-        return $this->installRefunds();
+        return $this->installDelivery();
     }
 
     private function uninstallHardal()
     {
-        $deleted = $this->removeRefunds();
+        $deleted = Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_delivery`, `' . _DB_PREFIX_ . 'hardal_refund`');
         foreach (self::configurationKeys() as $key) {
             if (!Configuration::deleteByName($key)) {
                 $deleted = false;
@@ -220,7 +221,16 @@ class Hardalanalytics extends Module
 
     public function hookDisplayOrderConfirmation($params)
     {
-        // Confirmation data is available only via the private snapshot.
+        $order = $params['order'] ?? null;
+        $key = Tools::getValue('key');
+        if ($this->shouldOutput() && $this->isLoaded($order) && is_string($key) && $key !== ''
+            && hash_equals((string) $order->secure_key, $key)
+            && (int) Tools::getValue('id_cart') === (int) $order->id_cart
+            && (int) $order->id_shop === (int) $this->context->shop->id
+            && (!$this->context->customer->isLogged() || (int) $order->id_customer === (int) $this->context->customer->id)) {
+            $this->remember('purchase', $order->id, 0, $order->id_shop . ':' . trim($order->reference));
+        }
+
         return '';
     }
 
@@ -241,7 +251,7 @@ class Hardalanalytics extends Module
         if (!$this->shouldOutput()) {
             return '';
         }
-        $settings = $this->readSettings();
+        $settings = $this->validator->ready($this->readSettings())['settings'];
 
         return implode(':', [$this->context->shop->id, $settings['tenant_id'], $settings['source_id']]);
     }

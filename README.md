@@ -29,17 +29,11 @@ The module targets PrestaShop 8 and 9 with the default Classic and Hummingbird t
 
 A trailing slash on the tracking domain is removed. `http://`, paths (`/collect`, `/tracker.js`), query strings, and fragments are rejected, and the form says what is missing or invalid. Nothing is printed on the storefront until the tracking domain, tenant ID, and source ID are all valid. The back office never gets the tracker tag.
 
-Upgrade to 1.0.2 through Module Manager and purge full-page and asset caches. Existing installations must use UUIDs from Hardal Setup. Install and upgrade register the same hooks and create the shop-scoped credit slip queue. Uninstall drops that table and deletes every `HARDALANALYTICS_*` configuration value.
+Upgrade to 1.0.3 through Module Manager and purge full-page and asset caches. Existing installations must use UUIDs from Hardal Setup. Install and upgrade register the same hooks and create the delivery table. Upgrade migrates existing credit slips. Uninstall drops that table and deletes every `HARDALANALYTICS_*` configuration value.
 
 ## What the storefront sends
 
-The front office `<head>` gets one tracker tag:
-
-```html
-<script async src="https://analytics.example.com/tracker.js" data-tenant-id="..." data-source-id="..." data-auto-track="true" data-spa="true"></script>
-```
-
-`data-auto-track` and `data-spa` are `"true"` or `"false"`. The module does not set `data-consent`. With auto-track on, the tracker itself sends `page_view` (and scroll / outbound clicks). Those show up in **Engagement → Events**.
+The cacheable header contains only public tracker settings. The browser sets `data-consent` from the saved CMP decision before inserting the async tracker script into the storefront document. The tracker handles page views, scrolling, outbound clicks and SPA navigation according to the configured switches.
 
 Commerce and account events wait for the tracker. The module applies pending analytics decisions before calling `hrd.track()`. The tracker measures anonymous events when consent is unknown or denied.
 
@@ -49,10 +43,10 @@ Commerce and account events wait for the tracker. The module applies pending ana
 | `view_item_list` | Category, search, manufacturer, supplier, new products, bestsellers, and prices-drop pages. Includes `item_list_id`, `item_list_name`, and `index` on each item. |
 | `select_item` | A product link is clicked in that list (including quick view). |
 | `view_promotion`, `select_promotion` | First intersection and click on a banner marked with `data-promotion-id`. Optional `data-promotion-name`, `data-creative-name` and `data-creative-slot` supply descriptive fields. |
-| `add_to_wishlist` | Native blockwishlist success hook, consumed on the next storefront boot. Other modules can emit `addedToWishlist` or `addToWishlist` on confirmed success with product and combination IDs. |
-| `search` | Search results page, with `search_term` from the browser’s `s` parameter. |
-| `add_to_cart` | PrestaShop emits `updateCart` with `reason.linkAction === "add-to-cart"`. Quantity is the quantity just added. |
-| `remove_from_cart` | `updateCart` with `delete-from-cart` (Hummingbird uses the same core event). |
+| `add_to_wishlist` | Native blockwishlist success hook, claimed on the next storefront boot. Other modules can emit `addedToWishlist` or `addToWishlist` on confirmed success with product and combination IDs. |
+| `search` | Search results page, with `search_term` from the browser’s `s` parameter. Email-like terms and key or token assignments are skipped. |
+| `add_to_cart` | Successful `updateCart` additions and increments. Quantity is the increase for this combination and customization. |
+| `remove_from_cart` | Successful `updateCart` deletions and decrements. |
 | `view_cart` | Cart page. |
 | `begin_checkout` | Checkout link activation or direct arrival on the order page. Includes `coupon` when a cart rule has a code. |
 | `add_shipping_info` | The carrier changes or the delivery step is submitted (`updatedDeliveryForm` and the delivery option). `shipping_tier` is the carrier label. |
@@ -85,11 +79,15 @@ Commerce and account events wait for the tracker. The module applies pending ana
 
 ## Purchase deduplication
 
-A confirmation reload must not send a second `purchase`. The private purchase request uses the confirmation URL’s cart ID and order key. The server verifies the shop, cart, key and signed-in customer. After tracker handoff the browser records a shop, tenant and source-scoped reference and acknowledges it to the server. PrestaShop keeps a bounded cookie and PHP session history when available.
+The confirmation hook checks the cart, key, shop and signed-in customer and saves the order ID before the browser starts. The order key stays out of module storage and AJAX requests. Guest recovery uses a random handle in a separate secure PrestaShop cookie for 24 hours. Shop, tenant and source scope both the server and browser purchase guards.
+
+Only on order confirmation, the module uses `history.replaceState` before loading the tracker to remove `key`, `id_cart`, `secure_key`, `token` and other sensitive query fields. This keeps them out of tracker URLs and the next page’s referrer. Reloading the cleaned URL triggers PrestaShop’s normal redirect for a confirmation without a key. The server has already recorded the purchase for delivery, and the purchase guards prevent duplicate tracking. If the browser blocks the URL change, the module skips tracker loading on that page and can recover the purchase on a later visit.
 
 ## Delivery and caching
 
 Cacheable HTML carries public configuration and catalog IDs. Prices, cart contents, order data and identity come from private, no-store POST requests. The same-origin bootstrap returns a shop and destination-scoped token. See [local Postman examples](postman/prestashop.postman_collection.json). Keep the three module routes out of shared caches. Keep full-page caches separate by shop, page and language.
+
+The private `authevent` endpoint claims up to ten records with 60-second leases. The browser acknowledges the event ID and receipt after tracker acceptance. Navigation can transfer a receipt and renew the lease. An abandoned lease becomes available again on a later visit. Account and wishlist records expire after 30 minutes, purchases after 24 hours and refunds after 90 days. The module removes expired rows in batches on new writes. Tracker acceptance means local queuing. A downstream network failure can still prevent ingestion.
 
 The tracker flushes accepted events on page exit. The module retries a late tracker every two seconds after the initial fast polling period. Up to 100 unsent events or unresolved actions transfer through tab storage for five minutes on navigation. Denied storage falls back to memory. Navigation is never delayed. A browser closing before handoff, blocked storage or simultaneous tabs can still affect delivery.
 
@@ -97,7 +95,7 @@ Prices use the active currency precision. Cart-wide merchandise reductions are a
 
 ## Consent
 
-The module does not ship a cookie banner. A CMP can set `window.hardalAnalyticsConsent` to `"granted"` or `"denied"` before module startup. Any consent tool can call the bridge after the storefront script has loaded:
+The module does not ship a cookie banner. A CMP can set `window.hardalAnalyticsConsent` to `"granted"` or `"denied"` before module startup. For back/forward cache restores, provide a synchronous function that reads the current CMP choice, for example `window.hardalAnalyticsConsent = () => cmp.getAnalyticsDecision()`. A restored document without a live decision defaults to denied until the CMP signals again. Any consent tool can call the bridge after the storefront script has loaded:
 
 ```javascript
 HardalPrestashop.consent("granted");
@@ -126,9 +124,9 @@ If the theme already contains a Hardal `<script src=".../tracker.js">` tag, remo
 ## Verify in Hardal
 
 1. Save a real tracking domain, tenant ID, and source ID from **Hardal → Setup**.
-2. Open the storefront and view source. The `<head>` has one tracker tag. The back office has none.
+2. Open the storefront and inspect the Network panel for a single tracker script loaded directly in the storefront document. The back office has none.
 3. In Hardal, open **Engagement → Events**. Confirm `page_view` (auto-track), then `view_item`, `view_item_list`, `select_item`, `search`, `add_to_cart`, `view_cart`, `begin_checkout`, `add_shipping_info`, `add_payment_info`, and `login` / `sign_up` as you walk through the shop.
-4. Place a test order. **Engagement → Events** and **Commerce** show one `purchase` with the order reference, the items total as `value`, and `tax` / `shipping` beside it. Reload the confirmation page: there is still one `purchase`.
+4. Place a test order. **Engagement → Events** and **Commerce** show one `purchase` with the order reference, the items total as `value`, and `tax` / `shipping` beside it. Reload the confirmation page and verify that PrestaShop redirects and there is still one `purchase`.
 
 ## PrestaShop 8 and 9
 
@@ -148,4 +146,4 @@ That runs `php -l` on every PHP file, `php tests/run.php`, `node tests/js/events
 
 GitHub Actions runs the same script as the `validate` workflow, job `checks`, on pull requests and on pushes to `main`.
 
-Use PHP 7.4–8.4 and Node.js to run the JavaScript tests. No Composer install and no PrestaShop checkout are required for the unit tests.
+Use PHP 7.2.5–8.4 and Node.js 22 for verification. No Composer install and no PrestaShop checkout are required for the unit tests.

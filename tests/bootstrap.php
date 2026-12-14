@@ -135,9 +135,29 @@ class Configuration
 {
     public static $store = [];
     public static $readShop;
+    public static $readGroup;
+    public static $prices = true;
+    public static $fail;
+
+    public static function loadConfiguration()
+    {
+    }
+
+    public static function isCatalogMode()
+    {
+        return self::get('PS_CATALOG_MODE');
+    }
+
+    public static function showPrices()
+    {
+        return self::$prices;
+    }
 
     public static function updateValue($key, $value, $html = false, $idShopGroup = null, $idShop = null)
     {
+        if ($key === self::$fail) {
+            return false;
+        }
         self::$store[$key] = $value;
         return true;
     }
@@ -150,6 +170,7 @@ class Configuration
 
     public static function get($key, $idLang = null, $idShopGroup = null, $idShop = null, $default = false)
     {
+        self::$readGroup = $idShopGroup;
         self::$readShop = $idShop;
         return array_key_exists($key, self::$store) ? self::$store[$key] : $default;
     }
@@ -220,7 +241,7 @@ class Link
     {
         $attribute = (int) $idProductAttribute;
 
-        return 'https://shop.example/product/' . (int) $id . ($attribute > 0 ? '/' . $attribute : '');
+        return 'https://shop.example/product/' . (int) $id . ($attribute > 0 ? '/' . $attribute : '') . '?key=private#email';
     }
 }
 
@@ -328,12 +349,22 @@ class Product
 
 class Category
 {
+    public $active;
+    public function checkAccess($id)
+    {
+        return $this->id !== 9;
+    }
+    public function isAssociatedToShop()
+    {
+        return $this->id !== 11;
+    }
     public static $fixtures = [];
     public $id;
     public $name = '';
 
     public function __construct($id, $lang = null)
     {
+        $this->active = $id !== 10;
         $this->id = (int) $id;
         if (isset(self::$fixtures[$this->id])) {
             $this->name = self::$fixtures[$this->id];
@@ -517,6 +548,7 @@ class Order
         if ($id) {
             $this->id_currency = 2;
             $this->reference = 'REF';
+            $this->products = [['product_id' => 3, 'product_name' => 'Hat', 'unit_price_tax_excl' => 10, 'product_quantity' => 1]];
         }
     }
 
@@ -524,6 +556,7 @@ class Order
     public $id_customer = 7;
     public $id_cart = 13;
     public $secure_key = 'fixture';
+    public $total_products;
     public $total_discounts_tax_excl = 0;
     public $id_currency = 0;
     public $id = 1;
@@ -545,11 +578,25 @@ class Order
     }
 }
 
-#[\AllowDynamicProperties]
+class Cookie
+{
+    public static $saved = '';
+    public $hardal_browser;
+
+    public function __construct($name)
+    {
+        $this->hardal_browser = self::$saved;
+    }
+
+    public function write()
+    {
+        self::$saved = $this->hardal_browser;
+    }
+}
+
 class HardalTestCookie
 {
     public $hardalanalytics_purchases = '';
-    public $hardalanalytics_auth_event = '';
     public $writes = 0;
 
     public function write()
@@ -583,6 +630,8 @@ require_once dirname(__DIR__) . '/hardalanalytics/hardalanalytics.php';
 
 function resetHardalState()
 {
+    Cookie::$saved = '';
+    Db::getInstance()->rows = [];
     Configuration::$store = [];
     Tools::$values = [];
     Tools::$submitted = [];
