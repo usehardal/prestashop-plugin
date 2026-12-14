@@ -62,6 +62,10 @@ abstract class HardalAjaxController extends ModuleFrontController
                         'currency' => $this->context->currency->iso_code,
                         'precision' => (int) ($this->context->currency->precision ?? 2),
                     ];
+                    $event = $this->module->consumeAccountEvent();
+                    if ($event !== null) {
+                        $result['accountEvent'] = $event;
+                    }
                 } elseif (hash_equals($token, $_SERVER['HTTP_X_HARDAL_TOKEN'] ?? '')) {
                     $result = $this->responseBody();
                 } elseif (!empty($_SERVER['HTTP_X_HARDAL_TOKEN'])) {

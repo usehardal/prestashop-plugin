@@ -504,7 +504,7 @@ test('only the literal granted string grants through hrd.consent', async () => {
   }
 });
 
-test('only explicit storefront success signals send account events once', async () => {
+test('without a marker only explicit storefront success signals send account events once', async () => {
   const b = browser(account);
   await flush();
   assert.deepEqual(b.names(), []);
@@ -629,4 +629,49 @@ test('late promotions are observed once per element after list updates and DOM i
     b.state.intersect(promos.map(target => ({ target, isIntersecting: true })));
   }
   assert.deepEqual(b.names(), ['view_promotion', 'view_promotion']);
+});
+
+for (const name of ['login', 'sign_up']) {
+  test(name + ' from bootstrap fires once anonymously and identifies only after grant', async () => {
+    for (const consent of [undefined, denied]) {
+      const b = browser({ consent, respond: (_, data) => data.bootstrap &&
+        { ok: true, token: 'session', signedIn: true, accountEvent: name } });
+      await flush();
+      assert.deepEqual(b.hits, [[name, { method: 'PrestaShop' }]]);
+      b.ps.emit(name);
+      await flush();
+      assert.deepEqual(b.names(), [name]);
+      assert.deepEqual(privateCalls(b), []);
+      assert.deepEqual(b.identities, []);
+      b.consent(granted);
+      await flush();
+      assert.equal(b.identities.length, 1);
+    }
+  });
+
+  test(name + ' same-page success consumes the pending marker before navigation', async () => {
+    let pending;
+    const respond = (_, data) => {
+      if (!data.bootstrap) return;
+      const accountEvent = pending;
+      pending = undefined;
+      return { ok: true, token: 'session', accountEvent };
+    };
+    const b = browser({ respond });
+    await flush();
+    pending = name;
+    b.ps.emit(name);
+    await flush();
+    assert.equal(pending, undefined);
+    const next = browser({ respond });
+    await flush();
+    assert.deepEqual([...b.names(), ...next.names()], [name]);
+  });
+}
+
+test('README directs refunds to the Hardal API in both sections', () => {
+  const readme = require('node:fs').readFileSync(__dirname + '/../../README.md', 'utf8');
+  const wording = 'Not sent by the module in v1. Send refunds through the Hardal API.';
+  assert.ok(readme.includes('| `refund` | ' + wording + ' |'));
+  assert.ok(readme.split('## Known limitations')[1].includes(wording));
 });

@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Hardal PrestaShop storefront",
-    "description": "Use a local HTTPS shop and test orders. Set scope from the public module config. Bootstrap first and reuse the storefront session. Serving a purchase consumes its deduplication record. Use the proof from a local test confirmation.",
+    "description": "Use a local HTTPS shop and test orders. Set scope from the public module config. Bootstrap first and reuse the storefront session. Bootstrap consumes a pending account marker and returns optional accountEvent (login or sign_up) once within ten minutes. Serving a purchase consumes its deduplication record. Use the proof from a local test confirmation.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [

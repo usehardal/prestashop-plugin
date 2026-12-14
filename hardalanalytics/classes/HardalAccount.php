@@ -6,6 +6,40 @@ if (!defined('_PS_VERSION_')) {
 
 trait HardalAccount
 {
+    public function hookActionAuthentication($params)
+    {
+        $cookie = $this->context->cookie;
+        if (($cookie->hardal_account_event ?? '') === 'sign_up'
+            && time() - (int) $cookie->hardal_account_time <= self::ACCOUNT_EVENT_TTL) {
+            return;
+        }
+        $cookie->hardal_account_event = 'login';
+        $cookie->hardal_account_time = time();
+        $cookie->write();
+    }
+
+    public function hookActionCustomerAccountAdd($params)
+    {
+        $cookie = $this->context->cookie;
+        $cookie->hardal_account_event = 'sign_up';
+        $cookie->hardal_account_time = time();
+        $cookie->write();
+    }
+
+    public function consumeAccountEvent()
+    {
+        $cookie = $this->context->cookie;
+        $event = $cookie->hardal_account_event ?? '';
+        if (!$event) {
+            return null;
+        }
+        $age = time() - (int) ($cookie->hardal_account_time ?? 0);
+        unset($cookie->hardal_account_event, $cookie->hardal_account_time);
+        $cookie->write();
+
+        return $age <= self::ACCOUNT_EVENT_TTL && in_array($event, ['login', 'sign_up'], true) ? $event : null;
+    }
+
     public function buildIdentity()
     {
         if (!$this->shouldOutput() || !$this->identifyEnabled() || !$this->signedIn()) {

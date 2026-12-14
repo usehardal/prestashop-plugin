@@ -102,6 +102,7 @@
             if (!active || epoch !== refreshEpoch || !user.ok || !user.token) return;
             currency = user.currency;
             bridge.resume();
+            sendAccount(user.accountEvent);
             bridge.insert(tag);
             restoreCart();
             catalog.restore();
@@ -159,6 +160,15 @@
     timer = win.setTimeout(poll, ++polls <= FAST_POLLS ? FAST_MS : SLOW_MS);
   }
 
+  var accountEvents = ['login', 'sign_up'];
+  var sentAccounts = {};
+  function sendAccount(name) {
+    if (!active || !accountEvents.includes(name) || sentAccounts[name]) return false;
+    sentAccounts[name] = true;
+    send(name, { method: 'PrestaShop' });
+    return true;
+  }
+
   function bootstrap() {
     return request(config.snapshotUrl, { bootstrap: 1, scope_id: config.scope })
       .catch(function () { return {}; });
@@ -194,6 +204,7 @@
       if (queue.length > MAX_EVENTS) queue.pop();
     }
     bridge.insert(tag);
+    sendAccount(user.accountEvent);
   });
   var pending = take('purchase');
   if (cartId && key && win.crypto && win.crypto.subtle) {
@@ -205,12 +216,11 @@
     });
   } else if (pending) fetchPurchase(pending);
   ready(function (ps) {
-    ['login', 'sign_up'].forEach(function (name) {
-      var sent = false;
+    accountEvents.forEach(function (name) {
       ps.on(name, function (event) {
-        if (sent || (event && (event.success === false || event.error))) return;
-        send(name, { method: 'PrestaShop' });
-        sent = true;
+        if (event && (event.success === false || event.error)) return;
+        // Consume the matching cookie marker before the next navigation.
+        if (sendAccount(name)) bootstrap();
       });
     });
     ps.on('cookieConsent', bridge.consent);
@@ -245,6 +255,7 @@
       active = true;
       currency = user.currency;
       bridge.resume();
+      sendAccount(user.accountEvent);
       bridge.insert(tag);
       restoreCart();
       catalog.restore();

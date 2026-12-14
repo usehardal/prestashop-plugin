@@ -31,7 +31,9 @@ class Hardalanalytics extends Module
 
     private const HOOKS = [
         'displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent',
+        'actionAuthentication', 'actionCustomerAccountAdd',
     ];
+    private const ACCOUNT_EVENT_TTL = 600;
     private const LIST_LIMIT = 48;
 
     public const KEY_DOMAIN = 'HARDALANALYTICS_TRACKING_DOMAIN';

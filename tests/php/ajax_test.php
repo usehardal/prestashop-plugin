@@ -1,6 +1,36 @@
 <?php
 
 $module = configuredModule();
+$cookie = $module->context->cookie;
+$module->hookActionAuthentication([]);
+check_eq($cookie->hardal_account_event, 'login', 'authentication marks login');
+check(abs(time() - $cookie->hardal_account_time) < 5, 'login timestamp');
+$cookie->hardal_account_time = time() - 601;
+$module->hookActionCustomerAccountAdd([]);
+check_eq($cookie->hardal_account_event, 'sign_up', 'registration replaces login');
+check(abs(time() - $cookie->hardal_account_time) < 5, 'registration refreshes timestamp');
+$module->hookActionAuthentication([]);
+check_eq($cookie->hardal_account_event, 'sign_up', 'registration wins in either hook order');
+$html = $module->hookDisplayHeader([]) . $module->hookDisplayBeforeBodyClosingTag([]);
+check(trackerSettingsCount($html) === 1 && strpos($html, 'sign_up') === false
+    && strpos($html, (string) $cookie->hardal_account_time) === false, 'cacheable HTML excludes pending marker');
+$_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$params = ['bootstrap' => '1', 'scope_id' => $module->trackingScope()];
+check(!hardalRequest($module, 'Snapshot', ['scope_id' => 'old'] + $params)['ok'], 'wrong scope cannot consume marker');
+$writes = $cookie->writes;
+check_eq(hardalRequest($module, 'Snapshot', $params)['accountEvent'], 'sign_up', 'private registration event');
+check(!isset($cookie->hardal_account_event) && !isset($cookie->hardal_account_time)
+    && $cookie->writes === $writes + 1, 'consumption persists removal of both fields');
+check(!isset(hardalRequest($module, 'Snapshot', $params)['accountEvent']), 'marker returned only once');
+$module->hookActionAuthentication([]);
+check_eq(hardalRequest($module, 'Snapshot', $params)['accountEvent'], 'login', 'private login event');
+$module->hookActionCustomerAccountAdd([]);
+$cookie->hardal_account_time = time() - 601;
+check(!isset(hardalRequest($module, 'Snapshot', $params)['accountEvent'])
+    && !isset($cookie->hardal_account_event), 'expired event discarded');
+
+$module = configuredModule();
 $module->context->cookie->session_id = 'first';
 $module->context->currency->iso_code = 'KWD';
 $module->context->currency->precision = 3;
@@ -16,7 +46,7 @@ check_eq(hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $
 $_SERVER['HTTP_SEC_FETCH_SITE'] = 'same-origin';
 check_eq(hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => 'old']), ['ok' => false], 'stale cached tenant cannot bootstrap');
 $bootstrap = hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()]);
-check_eq($module->context->cookie->writes, 0, 'bootstrap never writes storefront cookie');
+check_eq($module->context->cookie->writes, 0, 'bootstrap without a marker leaves cookie untouched');
 check_eq([$bootstrap['currency'], $bootstrap['precision']], ['KWD', 3], 'private currency and precision');
 $module->context->currency->iso_code = 'EUR';
 $module->context->currency->precision = 2;

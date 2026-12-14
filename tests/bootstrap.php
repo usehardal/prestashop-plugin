@@ -564,6 +564,8 @@ class Order
 
 class HardalTestCookie
 {
+    public $hardal_account_event;
+    public $hardal_account_time;
     public $session_id = '';
     public $id_guest;
     public $writes = 0;

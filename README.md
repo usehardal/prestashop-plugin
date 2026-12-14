@@ -23,7 +23,7 @@ With no decision, consent stays `unknown`. The module omits `data-consent` and l
 
 The bridge also listens for `cookieConsent` and `updateConsent` on window, document and the PrestaShop event bus. **A generic `{accepted: true}` grants analytics consent and `{accepted: false}` denies it.** An explicit `analytics_storage` or `analytics` choice takes priority. With psgdpr, enable Hardal and render its `displayGDPRConsent` checkbox on a private form. Only Hardal’s own checkbox changes analytics consent.
 
-The module writes no cookies or local storage. It uses session storage only after a grant. When identification is enabled, the module requests a signed-in customer’s ID and available contact and address details only after the tracker confirms the grant.
+The module adds no cookies and writes no local storage. It stores only the account event name and timestamp in PrestaShop’s existing cookie. The private bootstrap request clears both fields and ignores events older than ten minutes. Uninstall leaves these transient fields alone. It uses session storage only after a grant. When identification is enabled, the module requests a signed-in customer’s ID and available contact and address details only after the tracker confirms the grant.
 
 ## Events
 
@@ -43,9 +43,9 @@ The module writes no cookies or local storage. It uses session storage only afte
 | `add_shipping_info` | Delivery update or submission |
 | `add_payment_info` | Payment selection or confirmation |
 | `purchase` | Order confirmation, excluding error or canceled orders |
-| `refund` | Unsupported in v1 |
-| `login` | Theme emits `prestashop.emit('login')` after success |
-| `sign_up` | Theme emits `prestashop.emit('sign_up')` after success |
+| `refund` | Not sent by the module in v1. Send refunds through the Hardal API. |
+| `login` | First page after the login redirect or the theme’s same-page success signal `prestashop.emit('login')` |
+| `sign_up` | First page after the registration redirect or the theme’s same-page success signal `prestashop.emit('sign_up')` |
 
 Account events use `method: "PrestaShop"`. Items include `item_id`, `item_name`, `item_brand`, `item_category`, `price` and `quantity`. The ID uses the SKU/reference, then the plain combination ID, then the plain product ID. List events add `item_list_id`, `item_list_name` and a zero-based item `index`.
 
@@ -53,8 +53,8 @@ Purchases include `transaction_id` (order reference), `value`, `currency`, `tax`
 
 ## Known limitations
 
-- The module does not send `refund` in v1. Credit slips are created in the back office where no tracker runs. Send refunds via the Hardal API.
-- Login, registration and wishlist tracking require success signals on the current page. Standard redirects alone do not trigger them. The module saves no delayed records.
+- `refund` — Not sent by the module in v1. Send refunds through the Hardal API. Credit slips are created in the back office where no tracker runs.
+- Login and registration redirects rely on the first page completing the private bootstrap within ten minutes. Themes that stay on the same page must emit the success signal. Wishlist tracking still requires a same-page signal.
 - If login or registration completes without a page load, Hardal identifies the customer on the next page load, subject to consent and identification settings.
 - Items retain PrestaShop’s discounted unit prices. Cart rules and rounding differences can make the item sum differ from `value`. Rapid changes, split gift lines and overlapping delivery or payment updates can be missed or use stale totals.
 - An email entered as a search term can reach the automatic `page_view` URL even when the module skips `search`. Password pages and recognized credential URLs are excluded. Order confirmation removes the order key and cart ID before tracking, so reloading can redirect.

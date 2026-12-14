@@ -4,7 +4,7 @@ echo "\n# module lifecycle and storefront guard\n";
 
 $module = resetHardalState();
 check($module->install() === true, 'install succeeds');
-check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent'], 'install registers the storefront and GDPR hooks');
+check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent', 'actionAuthentication', 'actionCustomerAccountAdd'], 'install registers the storefront and GDPR hooks');
 check(Configuration::get(Hardalanalytics::KEY_AUTO) == 1, 'auto-track defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_SPA) == 1, 'spa defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_IDENTIFY) == 1, 'identify defaults to on');
