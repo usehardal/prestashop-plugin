@@ -280,7 +280,9 @@ trait HardalBasket
 
         return [
             'shipping_tier' => !empty($order->id_carrier) ? trim((string) (new Carrier((int) $order->id_carrier))->name) : '',
-            'payment_type' => trim((string) ($order->payment ?? '')),
+            'payment_type' => in_array($order->module ?? '', self::PAYMENT_MODULES, true)
+                ? $order->module
+                : trim((string) ($order->payment ?? '')),
             'products' => $order->total_products ?? null,
             'discount' => max(0, $discount),
             'tax' => $tax,

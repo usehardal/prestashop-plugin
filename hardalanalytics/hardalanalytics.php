@@ -36,6 +36,8 @@ class Hardalanalytics extends Module
     private const ACCOUNT_EVENT_TTL = 600;
     private const LIST_LIMIT = 48;
 
+    private const PAYMENT_MODULES = ['ps_wirepayment', 'ps_cashondelivery', 'ps_checkpayment'];
+
     public const KEY_DOMAIN = 'HARDALANALYTICS_TRACKING_DOMAIN';
     public const KEY_TENANT = 'HARDALANALYTICS_TENANT_ID';
     public const KEY_SOURCE = 'HARDALANALYTICS_SOURCE_ID';
@@ -78,7 +80,7 @@ class Hardalanalytics extends Module
 
         $this->displayName = $this->l('Hardal Analytics');
         $this->description = $this->l('Adds the Hardal tracker and sends standard commerce and account events.');
-        $this->confirmUninstall = $this->l('This removes the Hardal tracker and deletes the saved tracking domain, tenant ID, and source ID.');
+        $this->confirmUninstall = $this->l('This removes the Hardal tracker and deletes the saved HTTPS tracking origin, tenant ID, and source ID.');
 
         $this->validator = new HardalSettingsValidator();
         $this->scriptTag = new HardalScriptTagBuilder($this->validator);
@@ -445,6 +447,7 @@ class Hardalanalytics extends Module
         $identify = $this->identifyEnabled($settings);
 
         return [
+            'paymentModules' => self::PAYMENT_MODULES,
             'moduleId' => (int) ($this->id ?? 0),
             'scope' => $this->trackingScope(),
             'page' => $page,

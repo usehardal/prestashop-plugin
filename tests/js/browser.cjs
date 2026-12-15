@@ -99,7 +99,8 @@ function browser(options = {}) {
     },
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }
-      observe() { state.mutate = this.callback; }
+      disconnect() { this.disconnected = true; }
+      observe() { state.mutate = () => { if (!this.disconnected) this.callback(); }; }
     },
     IntersectionObserver: class {
       constructor(callback) { state.intersect = callback; }

@@ -69,6 +69,7 @@ function check_eq($actual, $expected, $name)
 
 class Module
 {
+    public $id = 19;
     public static $uninstalls = 0;
 
     public $name;
@@ -514,6 +515,7 @@ class Order
 {
     public $id_carrier;
     public $payment;
+    public $module;
     public static $siblings = [];
     public $current_state = 1;
 

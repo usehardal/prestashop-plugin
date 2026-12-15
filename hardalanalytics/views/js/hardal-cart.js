@@ -101,6 +101,7 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     if (shipping && label) label = label.querySelector('.carrier-name, [data-carrier-name], .delivery-option__carrier-name') || label;
     var text = String(label && (label.textContent || label.innerText) || '').replace(/\s+/g, ' ').trim();
     var moduleName = input.dataset && input.dataset.moduleName;
+    if (!shipping && config.paymentModules && config.paymentModules.includes(moduleName)) text = moduleName;
     var id = shipping ? input.value || input.id : (moduleName || '') + ':' + text;
     if (!id || !text) return;
     var entry = shipping

@@ -6,6 +6,7 @@
   if (config.page === 'password' || config.page === 'password-reset') return;
   var url = new URL(win.location.href);
   var confirmation = config.page === 'order-confirmation';
+  var manualView = false;
   var cartId = confirmation && Number(url.searchParams.get('id_cart'));
   var key = confirmation && (url.searchParams.get('key') || url.searchParams.get('secure_key'));
 
@@ -34,7 +35,10 @@
     // Automatic click collection cannot redact credentials inside a link.
     if (Array.from(doc.querySelectorAll('a[href], area[href]')).some(function (link) {
       return credentials(new URL(link.href, url));
-    })) tag.setAttribute('data-auto-track', 'false');
+    })) {
+      manualView = confirmation && tag.getAttribute('data-auto-track') === 'true';
+      tag.setAttribute('data-auto-track', 'false');
+    }
   } catch (error) { return; }
 
   var MAX_EVENTS = 100;
@@ -213,6 +217,7 @@
     bridge.insert(tag);
     sendAccount(user.accountEvent);
   });
+  if (manualView) send('page_view', {});
   if (impressions && config.contactSent) sendLead();
   var pending = take('purchase');
   if (cartId && key && win.crypto && win.crypto.subtle) {
@@ -237,7 +242,7 @@
     }
   });
   var restoreCart = win.HardalCart(win, config, snapshot, send, ready, storage, impressions);
-  var catalog = win.HardalCatalog(win, config, snapshot, send, ready, impressions);
+  var catalog = win.HardalCatalog(win, config, snapshot, send, ready, impressions, bridge.version);
   doc.addEventListener('click', function (event) {
     if (!event.defaultPrevented) catalog.click(event.target);
   });

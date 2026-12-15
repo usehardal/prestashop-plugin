@@ -54,7 +54,7 @@ window.HardalCatalog = (function () {
     };
   }
 
-  function bind(win, config, snapshot, send, ready, impressions) {
+  function bind(win, config, snapshot, send, ready, impressions, consentVersion) {
     var doc = win.document;
     var list = config.list;
     var payload;
@@ -64,18 +64,25 @@ window.HardalCatalog = (function () {
     var viewRevision = 0;
     var resolved;
     var lastQuick;
+    var pendingClicks = [];
+    var heartObservers = new WeakMap();
+    var currentProduct;
     var wishes = new Set();
+    var clickedHearts = new Set();
     var WISH_WINDOW_MS = 1000;
+    var WISH_DIALOG_MS = 120000; // Bound observation when the shopper dismisses the picker.
 
     function view(parsed) {
       if (!parsed.idProduct || !config.snapshotUrl) return;
       var key = JSON.stringify(parsed);
       if (selected === key) return;
       selected = key;
+      currentProduct = parsed;
       var version = ++viewRevision;
       product(parsed.idProduct, parsed.idProductAttribute, parsed.attributes).then(function (body) {
         if (version !== viewRevision) return;
         if (!body.ok) { selected = ''; return; }
+        currentProduct = { idProduct: parsed.idProduct, idProductAttribute: body.attribute };
         if (resolved === body.attribute) return;
         resolved = body.attribute;
         if (impressions || version > 1) send('view_item', body.payload);
@@ -107,6 +114,7 @@ window.HardalCatalog = (function () {
       var version = ++revision;
       list.map = {};
       payload = null;
+      pendingClicks.length = 0;
       if (!next) return;
       snapshot({ scope: 'list', item_list_id: list.item_list_id, item_list_name: list.item_list_name,
         products: next }).then(function (body) {
@@ -115,6 +123,9 @@ window.HardalCatalog = (function () {
         payload = body.payload;
         body.productKeys.forEach(function (key, index) { list.map[key] = index; });
         if (silent !== true && (impressions || version > 1)) send('view_item_list', payload);
+        pendingClicks.splice(0).forEach(function (click) {
+          if (click.version === consentVersion()) select(click.found);
+        });
       });
     }
 
@@ -130,15 +141,130 @@ window.HardalCatalog = (function () {
       if (!event || event.success === false || event.error || event.hasError) return;
       var found = productIds(event.product || event.reason || event);
       if (!found) return;
-      var key = found.id + ':' + found.attr;
+      // Some themes confirm only the product, even for a non-default combination.
+      var candidates = Array.from(clickedHearts).filter(function (heart) {
+        return heart.version === consentVersion() && String(heart.id) === String(found.id) && heart.current();
+      });
+      if (!Number(found.attr) && candidates.length) {
+        // A product-only signal has no variant to match. Use the most recent click.
+        fallbackWish(candidates[candidates.length - 1]);
+        return;
+      }
+      if (wishes.has(wishKey(found))) return;
+      // The newest click may receive theme success before its observer runs.
+      var latest = candidates[candidates.length - 1];
+      var clicked = candidates.reverse().find(function (heart) {
+        return (heart === latest || heart.waiting) && Number(heart.attr) === Number(found.attr);
+      }) || latest;
+      if (clicked && !clicked.confirmed) {
+        if (clicked.groups || Number(clicked.attr) !== Number(found.attr)) {
+          clicked.snapshot = clicked.result = null;
+        }
+        clicked.attr = found.attr;
+        clicked.groups = '';
+        found = clicked;
+      }
+      sendWish(found);
+    }
+
+    function fallbackWish(found) {
+      // Prefer an explicit theme confirmation over potentially stale button data.
+      if (found.waiting || found.confirmed) return;
+      found.waiting = true;
+      found.snapshot = product(found.id, found.attr, found.groups);
+      found.snapshot.then(function (body) { found.result = body; });
+      win.setTimeout(function () {
+        found.waiting = false;
+        if (found.version !== consentVersion()) return;
+        sendWish(found);
+      }, WISH_WINDOW_MS);
+    }
+
+    function wishKey(found) {
+      return consentVersion() + ':' + found.id + ':' + (found.groups || '') + ':' + found.attr;
+    }
+
+    function sendWish(found) {
+      var version = consentVersion();
+      var key = wishKey(found);
+      if (found.confirmed) return;
+      found.confirmed = true;
+      if (clickedHearts.has(found)) win.setTimeout(function () { clickedHearts.delete(found); }, WISH_WINDOW_MS);
       if (wishes.has(key)) return;
       wishes.add(key);
       win.setTimeout(function () { wishes.delete(key); }, WISH_WINDOW_MS);
-      product(found.id, found.attr).then(function (body) {
-        if (body.ok) send('add_to_wishlist', body.payload);
-      });
+      function deliver(body) {
+        if (body.ok && version === consentVersion()) send('add_to_wishlist', body.payload);
+      }
+      if (found.result) deliver(found.result);
+      else (found.snapshot || product(found.id, found.attr, found.groups)).then(deliver);
     }
 
+    win.addEventListener('pagehide', function () {
+      clickedHearts.forEach(function (heart) {
+        if (heart.result && heart.version === consentVersion()) sendWish(heart);
+      });
+    });
+
+    // blockwishlist uses a private Vue bus. Watch only the empty heart the shopper clicked.
+    function watchHeart(target) {
+      var button = target && target.closest && target.closest('.wishlist-button-add');
+      if (!button || !button.querySelector || !win.MutationObserver) return;
+      var previous = heartObservers.get(button);
+      if (previous) {
+        previous.observer.disconnect();
+        clickedHearts.delete(previous.found);
+      }
+      function icon() {
+        var node = button.querySelector('i');
+        return node && node.textContent.trim();
+      }
+      if (icon() !== 'favorite_border') return;
+      function buttonProduct() { return productIds(button.closest('[data-id-product]')); }
+      var found = buttonProduct();
+      var original = JSON.stringify(found);
+      var viewAtClick = viewRevision;
+      if (currentProduct && (!found || (!Number(found.attr) && String(found.id) === String(currentProduct.idProduct)))) {
+        found = { id: currentProduct.idProduct, attr: currentProduct.idProductAttribute, groups: currentProduct.attributes };
+      }
+      if (!found) return;
+      found.current = function () {
+        return original === JSON.stringify(buttonProduct()) &&
+          (String(found.id) !== String(config.productId) || viewAtClick === viewRevision);
+      };
+      found.version = consentVersion();
+      clickedHearts.forEach(function (earlier) {
+        if (String(earlier.id) === String(found.id) && Number(earlier.attr) === Number(found.attr) &&
+            earlier.groups === found.groups) {
+          earlier.observer.disconnect();
+          clickedHearts.delete(earlier);
+        }
+      });
+      clickedHearts.add(found);
+      var observer = new win.MutationObserver(function () {
+        if (icon() !== 'favorite') return;
+        observer.disconnect();
+        heartObservers.delete(button);
+        // A reused button can reflect a different, already saved combination.
+        if (!found.current() || found.version !== consentVersion()) {
+          clickedHearts.delete(found);
+          return;
+        }
+        fallbackWish(found);
+      });
+      found.observer = observer;
+      var watch = { observer, found };
+      heartObservers.set(button, watch);
+      win.setTimeout(function () {
+        clickedHearts.delete(found);
+        if (heartObservers.get(button) !== watch) return;
+        observer.disconnect();
+        heartObservers.delete(button);
+      }, WISH_DIALOG_MS);
+      observer.observe(button, { childList: true, subtree: true, characterData: true });
+    }
+
+    doc.addEventListener('click', function (event) { watchHeart(event.target); }, true);
     if (config.page === 'product') {
       current();
       win.addEventListener('hashchange', current);
@@ -180,7 +306,11 @@ window.HardalCatalog = (function () {
     return {
       click: function (target) {
         selectPromotion(target);
-        select(productFromClick(target, doc));
+        var found = productFromClick(target, doc);
+        if (found && list && signature && !payload) {
+          if (pendingClicks.length === LIST_LIMIT) pendingClicks.shift();
+          pendingClicks.push({ found, version: consentVersion() });
+        } else select(found);
       },
       restore: function () {
         if (!list) return;

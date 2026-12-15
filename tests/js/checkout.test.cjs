@@ -116,3 +116,15 @@ test('successful cart update with a stock warning sends the confirmed delta', as
   assert.deepEqual(b.names(), ['add_to_cart']);
   assert.equal(b.hits[0][1].items[0].quantity, 1);
 });
+
+test('core payment methods use the order module name across translations', async () => {
+  const paymentModules = ['ps_wirepayment', 'ps_cashondelivery', 'ps_checkpayment'];
+  const b = browser({ config: { page: 'order', paymentModules }, cart: cart(1) });
+  await flush();
+  for (const moduleName of paymentModules) {
+    b.doc.emit('change', { target: { name: 'payment-option', dataset: { moduleName },
+      labels: [{ textContent: 'Translated payment label' }] } });
+    await flush();
+    assert.equal(b.hits.at(-1)[1].payment_type, moduleName);
+  }
+});

@@ -12,7 +12,9 @@ check($module->hookDisplayHeader([]) === '', 'nothing is output before settings 
 
 Tools::$submitted['submitHardalanalytics'] = true;
 $empty = $module->getContent();
-check(strpos($empty, 'Tracking domain is required.') !== false, 'missing tracking domain is explained');
+check_eq(substr_count($empty, 'module_error'), 3, 'each missing field gets a separate alert');
+check(!empty(HelperForm::$last['forms'][0]['form']['description']), 'setup guidance appears before configuration');
+check(strpos($empty, 'HTTPS tracking origin is required.') !== false, 'missing tracking domain is explained');
 check(strpos($empty, 'Tenant ID is required.') !== false, 'missing tenant id is explained');
 check(strpos($empty, 'Source ID is required.') !== false, 'missing source id is explained');
 check(strpos($empty, 'tracker.js') === false, 'the configuration page does not print the tracker');
@@ -27,14 +29,25 @@ Tools::$values = [
     Hardalanalytics::KEY_IDENTIFY => '1',
 ];
 $saved = $module->getContent();
+check(empty(HelperForm::$last['forms'][0]['form']['description']), 'valid settings hide the setup hint');
+check_eq(HelperForm::$last['forms'][0]['form']['input'][0]['label'], 'HTTPS tracking origin', 'origin matches Setup');
+check(strpos(HelperForm::$last['forms'][0]['form']['input'][0]['desc'], 'duplicate events') !== false, 'setup warns about duplicate tracking');
+check(strpos($saved, 'id_module=' . (int) $module->id) !== false, 'consent example includes the installed module ID');
 check(strpos($saved, 'Settings saved.') !== false, 'valid settings save');
 check(Configuration::get('HARDALANALYTICS_IDENTIFY_OPT_IN') === 1, 'form saves the identify opt-in');
 check(Configuration::get(Hardalanalytics::KEY_DOMAIN) === 'https://analytics.example.com', 'the saved domain has no trailing slash');
 
 $previous = Configuration::get(Hardalanalytics::KEY_DOMAIN);
 Tools::$values[Hardalanalytics::KEY_DOMAIN] = 'https://analytics.example.com/collect';
+Tools::$values[Hardalanalytics::KEY_TENANT] = 'new tenant';
+Tools::$values[Hardalanalytics::KEY_SOURCE] = 'new source';
+Tools::$values[Hardalanalytics::KEY_IDENTIFY] = '0';
 $rejected = $module->getContent();
-check(strpos($rejected, 'Tracking domain must be an HTTPS URL') !== false, 'a path is rejected with the reason');
+foreach (Tools::$values as $field => $value) {
+    check_eq((string) HelperForm::$last['values'][$field], $value, 'invalid form redisplays ' . $field);
+}
+check_eq(Configuration::get(Hardalanalytics::KEY_IDENTIFY), 1, 'invalid form leaves identification unchanged');
+check(strpos($rejected, 'HTTPS tracking origin must be an HTTPS URL') !== false, 'a path is rejected with the reason');
 check(Configuration::get(Hardalanalytics::KEY_DOMAIN) === $previous, 'an invalid save does not replace the stored domain');
 
 Configuration::updateValue(Hardalanalytics::KEY_DOMAIN, 'https://analytics.example.com');
@@ -315,6 +328,11 @@ check_eq($first['transaction_id'], 'XKBKNABJK', 'purchase uses the order referen
 check_eq($first['tax'], 6.2, 'purchase tax is separate');
 check_eq($first['shipping'], 5.99, 'purchase shipping is separate');
 check_eq($first['coupon'], 'SUMMER20', 'purchase includes the coupon');
+foreach (['ps_wirepayment', 'ps_cashondelivery', 'ps_checkpayment'] as $method) {
+    $paid = clone $order;
+    $paid->module = $method;
+    check_eq($module->purchaseSnapshot($paid, 13, 'fixture')['payment_type'], $method, 'stable payment type for ' . $method);
+}
 $parcel = clone $order;
 $parcel->id = 2;
 $foreignParcel = clone $parcel;
