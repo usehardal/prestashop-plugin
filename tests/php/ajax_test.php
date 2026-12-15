@@ -2,125 +2,118 @@
 
 $module = configuredModule();
 $cookie = $module->context->cookie;
+$cookie->session_id = 12;
+$customer = $module->context->customer;
+$customer->id = 7;
+$customer->logged = true;
+Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
 $module->hookActionCustomerAccountAdd(['newCustomer' => (object) ['is_guest' => true]]);
-check(!isset($cookie->hardal_account_event) && !isset($cookie->hardal_account_time), 'guest checkout leaves no marker');
 $module->hookActionCustomerAccountAdd([]);
-check(!isset($cookie->hardal_account_event) && !isset($cookie->hardal_account_time), 'missing customer leaves no marker');
-$registration = ['newCustomer' => (object) ['is_guest' => false]];
+$db = Db::getInstance();
+check_eq($db->rows, [], 'guest checkout and missing customer leave no event');
 $module->hookActionAuthentication([]);
-check_eq($cookie->hardal_account_event, 'login', 'authentication marks login');
-check(abs(time() - $cookie->hardal_account_time) < 5, 'login timestamp');
-$cookie->hardal_account_time = time() - 601;
-$module->hookActionCustomerAccountAdd($registration);
-check_eq($cookie->hardal_account_event, 'sign_up', 'registration replaces login');
-check(abs(time() - $cookie->hardal_account_time) < 5, 'registration refreshes timestamp');
+$module->hookActionCustomerAccountAdd(['newCustomer' => $customer]);
 $module->hookActionAuthentication([]);
-check_eq($cookie->hardal_account_event, 'sign_up', 'registration wins in either hook order');
-$html = $module->hookDisplayHeader([]) . $module->hookDisplayBeforeBodyClosingTag([]);
-check(trackerSettingsCount($html) === 1 && strpos($html, 'sign_up') === false
-    && strpos($html, (string) $cookie->hardal_account_time) === false, 'cacheable HTML excludes pending marker');
-$_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
-$_SERVER['REQUEST_METHOD'] = 'POST';
-$params = ['bootstrap' => '1', 'scope_id' => $module->trackingScope()];
-check(!hardalRequest($module, 'Snapshot', ['scope_id' => 'old'] + $params)['ok'], 'wrong scope cannot consume marker');
-$writes = $cookie->writes;
-check_eq(hardalRequest($module, 'Snapshot', $params)['accountEvent'], 'sign_up', 'private registration event');
-check(!isset($cookie->hardal_account_event) && !isset($cookie->hardal_account_time)
-    && $cookie->writes === $writes + 1, 'consumption persists removal of both fields');
-check(!isset(hardalRequest($module, 'Snapshot', $params)['accountEvent']), 'marker returned only once');
+foreach (['id' => $customer, 'session_id' => $cookie] as $field => $object) {
+    ++$object->$field;
+    check_eq(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['accountEvent'], null, 'account scoped to ' . $field);
+    --$object->$field;
+}
+$module->context->controller->ajax = true;
+check_eq($module->hookDisplayHeader([]), '', 'AJAX cannot consume account event');
+$module->context->controller->ajax = false;
+$module->context->shop->id = 2;
+check_eq(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['accountEvent'], null, 'account scoped to shop');
+$module->context->shop->id = 1;
+$config = configFromHtml($module->hookDisplayHeader([]));
+check_eq($config['accountEvent'], 'sign_up', 'registration wins in either hook order');
+check_eq($config['identity']['userId'], '7', 'enabled account event has identity');
+check_eq($db->rows, [], 'event consumed once');
+check_eq(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['identity'], null, 'no repeat identity');
+Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 0);
 $module->hookActionAuthentication([]);
-check_eq(hardalRequest($module, 'Snapshot', $params)['accountEvent'], 'login', 'private login event');
-$module->hookActionCustomerAccountAdd($registration);
-$cookie->hardal_account_time = time() - 601;
-check(!isset(hardalRequest($module, 'Snapshot', $params)['accountEvent'])
-    && !isset($cookie->hardal_account_event), 'expired event discarded');
+$config = configFromHtml((new Hardalanalytics())->hookDisplayHeader([]));
+check_eq([$config['accountEvent'], $config['identity']], ['login', null], 'login without opt-in');
+$module->hookActionAuthentication([]);
+foreach (array_keys($db->rows) as $id) {
+    $db->rows[$id]['expires'] = time() - 1;
+}
+check_eq(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['accountEvent'], null, 'expired event ignored');
+check_eq($cookie->writes, 0, 'account hooks never write cookies');
+
+$db->grant = true;
+check(!configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['savedGrant'], 'no cross-shop consent');
+Shop::$multishop = false;
+check(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['savedGrant'], 'saved customer grant');
+check(strpos(end($db->sql), 'request_type = 1 AND id_module = 19 AND id_customer = 7 AND id_guest = 0') !== false, 'customer and module filtered');
+$customer->logged = false;
+$cookie->id_guest = 23;
+check(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['savedGrant'], 'saved guest grant');
+check(strpos(end($db->sql), 'id_customer = 0 AND id_guest = 23') !== false, 'guest filtered');
+$db->grant = false;
+check(!configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['savedGrant'], 'missing record leaves consent unknown');
+Shop::$multishop = true;
 
 $module = configuredModule();
-$module->context->cookie->session_id = 'first';
-$module->context->currency->iso_code = 'KWD';
-$module->context->currency->precision = 3;
-$module->context->customer->id = 7;
-$module->context->customer->logged = true;
-$_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
-$_SERVER['HTTP_SEC_FETCH_SITE'] = 'same-origin';
-$_SERVER['REQUEST_METHOD'] = 'GET';
-check_eq(hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()]), ['ok' => false], 'GET cannot bootstrap');
-$_SERVER['REQUEST_METHOD'] = 'POST';
-$_SERVER['HTTP_SEC_FETCH_SITE'] = 'cross-site';
-check_eq(hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()]), ['ok' => false], 'foreign origin cannot bootstrap');
-$_SERVER['HTTP_SEC_FETCH_SITE'] = 'same-origin';
-check_eq(hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => 'old']), ['ok' => false], 'stale cached tenant cannot bootstrap');
-$bootstrap = hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()]);
-check_eq($module->context->cookie->writes, 0, 'bootstrap without a marker leaves cookie untouched');
-check_eq([$bootstrap['currency'], $bootstrap['precision']], ['KWD', 3], 'private currency and precision');
-$module->context->currency->iso_code = 'EUR';
-$module->context->currency->precision = 2;
-check(!empty($bootstrap['token']), 'private token bootstrap');
-Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
-check_eq(hardalRequest($module, 'Identity', ['consent' => 'granted']), ['ok' => false], 'identity requires token');
-check_eq(hardalRequest($module, 'Snapshot', ['scope' => 'cart']), ['ok' => false], 'cart requires token');
-$_SERVER['HTTP_X_HARDAL_TOKEN'] = $bootstrap['token'];
-Configuration::updateValue('HARDALANALYTICS_IDENTIFY', 1);
-unset(Configuration::$store['HARDALANALYTICS_IDENTIFY_OPT_IN']);
-check_eq(hardalRequest($module, 'Identity', ['consent' => 'granted']), ['ok' => false], 'legacy identify cannot authorize identity');
-Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
-check_eq(hardalRequest($module, 'Identity', []), ['ok' => false], 'identity requires consent signal');
-check_eq(hardalRequest($module, 'Identity', ['consent' => 'granted'])['userId'], '7', 'identity uses session customer');
-$module->context->shop->id = 2;
-check_eq(hardalRequest($module, 'Identity', ['consent' => 'granted']), ['ok' => false, 'error' => 'token'], 'token is scoped to shop');
-$module->context->shop->id = 1;
+foreach ($module->hooks as $hook) {
+    check(method_exists($module, 'hook' . $hook), 'registered hook exists ' . $hook);
+}
 fillHatProduct();
 Product::$attributes['3:7'] = [['group' => 'Color', 'name' => 'Red', 'id_attribute' => 8]];
 Combination::$fixtures[7] = ['id_product' => 3, 'reference' => 'RED'];
 Product::$prices['3:0:7'] = 9.50;
-$body = hardalRequest($module, 'Snapshot', ['id_product' => '3', 'quantity' => '1', 'attributes' => '8']);
+Tools::$values = ['id_product' => 3, 'group' => [1 => 8]];
+$module->context->controller->php_self = 'product';
+$body = configFromHtml($module->hookDisplayHeader([]))['product'];
 check_eq($body['payload']['value'], 9.50, 'attribute groups price the selected combination');
+$json = '{"id_product_attribute":7,"details":{}}';
+$module->hookActionAjaxDieProductControllerDisplayAjaxRefreshBefore(['value' => &$json]);
+check_eq(json_decode($json, true)['hardal'], $body, 'native product refresh contains server product');
+check(strpos($json, '"details":{}') !== false, 'unchanged native JSON');
 Product::$defaults[3] = 7;
-$list = hardalRequest($module, 'Snapshot', [
-    'scope' => 'list', 'products' => '3-0', 'item_list_id' => 'tops', 'item_list_name' => 'Tops',
-]);
-check_eq($list['productKeys'], ['3:0'], 'listing preserves original DOM key');
+$module->context->controller->php_self = 'category';
+$json = '{"products":[{"id_product":3}]}';
+$module->hookActionAjaxDieCategoryControllerDoProductSearchBefore(['value' => &$json]);
+$list = json_decode($json, true)['hardal'];
+check_eq($list['keys'], ['3:0'], 'listing preserves original DOM key');
 check_eq($list['payload']['items'][0]['item_id'], 'RED', 'listing uses default combination SKU');
 Product::$priceCarts = [];
-hardalRequest($module, 'Snapshot', ['id_product' => '3', 'quantity' => '1', 'price_quantity' => '3']);
+$module->buildAddToCartPayload(3, 0, 1, 3);
 check_eq(Product::$priceCarts, [1], 'product price uses the current cart ID');
 check_eq(array_slice(Product::$priceQuantities, -1), [3], 'price uses requested quantity');
-$grant = ['consent' => 'granted'];
-$module->context->customer->id = 8;
-check(!hardalRequest($module, 'Identity', $grant)['ok'], 'token bound to customer');
-$module->context->customer->id = 7;
-$cookie = clone $module->context->cookie;
-$module->context->cookie->session_id = 'second';
-check(!hardalRequest($module, 'Identity', $grant)['ok'], 'token bound to session');
-$module->context->cookie->session_id = 'first';
-$order = ['scope' => 'purchase', 'id_cart' => '13', 'proof' => 'invalid'];
-check(!hardalRequest($module, 'Snapshot', $order)['ok'], 'invalid proof rejected');
-$order['proof'] = hash('sha256', $module->trackingScope() . ':13:fixture');
-check_eq(hardalRequest($module, 'Snapshot', $order)['payload']['transaction_id'], 'REF', 'validated purchase returned');
-check(!hardalRequest($module, 'Snapshot', $order)['ok'], 'purchase served once');
-Configuration::updateValue(Hardalanalytics::KEY_SOURCE, '33333333-3333-4333-8333-333333333333');
-check($module->servePurchase(13, hash('sha256', $module->trackingScope() . ':13:fixture')) !== null, 'purchase guard scoped to destination');
-check($module->context->cookie == $cookie, 'all private flows leave the shop cookie untouched');
-unset($_SERVER['HTTP_X_REQUESTED_WITH']);
-check(!hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()])['ok'], 'XHR header required');
 
 $module = configuredModule();
-$module->context->customer->logged = true;
-$module->context->customer->id = 7;
-$_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
-$_SERVER['HTTP_ORIGIN'] = 'https://other.example';
-$_SERVER['HTTP_HOST'] = 'shop.example';
-check(!hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()])['ok'], 'reject foreign Origin');
-unset($_SERVER['HTTP_ORIGIN']);
-$module->context->customer->logged = false;
-$module->context->customer->id = 0;
-$_SERVER['HTTP_X_HARDAL_TOKEN'] = hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $module->trackingScope()])['token'];
 $cart = $module->context->cart;
 $cart->products = [['id_product' => 3, 'id_product_attribute' => 7, 'id_customization' => 9,
     'name' => 'Hat', 'cart_quantity' => 2, 'price_with_reduction_without_tax' => 11]];
-$baseline = hardalRequest($module, 'Snapshot', ['scope' => 'cart']);
+$json = '{"success":true}';
+$module->hookActionAjaxDieCartControllerDisplayAjaxUpdateBefore(['value' => &$json]);
+$baseline = json_decode($json, true)['hardal'];
+$json = '{"preview":"summary"}';
+$module->hookActionAjaxDieOrderControllerDisplayAjaxSelectDeliveryOptionBefore(['value' => &$json]);
+check_eq(json_decode($json, true)['hardal'], $baseline, 'delivery response refreshes checkout totals');
 check_eq($baseline['keys'], ['3:7:9'], 'cart snapshots keep customization keys');
 check_eq($baseline['payload']['items'][0]['price'], 11, 'cart snapshot preserves customization price');
 check(!isset($baseline['payload']['items'][0]['cart_key']), 'internal keys stay outside analytics items');
-$proof = hash('sha256', $module->trackingScope() . ':13:fixture');
-check(hardalRequest($module, 'Snapshot', ['scope' => 'purchase', 'id_cart' => '13', 'proof' => $proof])['ok'], 'guest confirmation can fetch a purchase');
+check(!$module->servePurchase(13, 'invalid'), 'invalid key rejected');
+check_eq($module->servePurchase(13, 'fixture')['transaction_id'], 'REF', 'guest confirmation can fetch a purchase');
+check(!$module->servePurchase(13, 'fixture'), 'purchase served once');
+Configuration::updateValue(Hardalanalytics::KEY_SOURCE, '33333333-3333-4333-8333-333333333333');
+check($module->servePurchase(13, 'fixture') !== null, 'purchase guard scoped to destination');
+
+foreach (['password', 'password-reset'] as $page) {
+    $module = configuredModule();
+    $module->context->controller->php_self = $page;
+    check_eq($module->hookDisplayHeader([]), '', 'no tracker on ' . $page);
+}
+$_SERVER['QUERY_STRING'] = 'reset_token=fixture';
+check_eq(configuredModule()->hookDisplayHeader([]), '', 'credential URLs excluded');
+unset($_SERVER['QUERY_STRING']);
+
+foreach (['<a href="/cart?x=1&amp;token=fixture">', "<area href='/reset?key=fixture'>"] as $link) {
+    $module = configuredModule();
+    $html = $module->hookDisplayHeader([]) . $link;
+    $module->hookActionOutputHTMLBefore(['html' => &$html]);
+    check(strpos($html, 'data-auto-track="false"') !== false && strpos($html, $link) !== false,
+        'sensitive links suppress automatic tracking without rewriting the URL');
+}

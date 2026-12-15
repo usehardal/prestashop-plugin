@@ -4,20 +4,15 @@ const { browser, flush } = require('./browser.cjs');
 
 const config = { page: 'contact', contactSent: true };
 
-test('confirmed contact sends only a fresh ID and fixed source through normal consent handling', async () => {
-  const ids = new Set();
+test('confirmed contact sends only the fixed source through normal consent handling', async () => {
   for (const consent of [undefined, 'denied', 'granted']) {
     const b = browser({ config, consent });
     await flush();
     assert.equal(b.state.status, consent || 'unknown');
     assert.deepEqual(b.names(), ['generate_lead']);
-    const id = b.hits[0][1].lead_id;
-    assert.match(id, /^lead-\d+-[a-z0-9]+$/);
-    ids.add(id);
-    assert.deepEqual(b.hits[0][1], { lead_id: id, lead_source: 'PrestaShop contact form' });
+    assert.deepEqual(b.hits[0][1], { lead_source: 'PrestaShop contact form' });
     assert.deepEqual(b.identities, []);
   }
-  assert.equal(ids.size, 3);
 });
 
 test('no lead on unconfirmed contact views or revisiting a confirmation', async () => {

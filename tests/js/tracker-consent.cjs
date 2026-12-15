@@ -24,7 +24,7 @@ for (const grantFirst of [true, false]) {
     } });
     vm.runInContext(tracker, context);
     vm.runInContext(bridge, context);
-    const consent = window.HardalConsent(window, {}, null, () => {});
+    const consent = window.HardalConsent(window, {});
     consent.sync();
     consent.consent('denied');
     assert.deepEqual(calls.map(c => c.body.consentStatus), ['granted', 'denied']);
@@ -54,10 +54,8 @@ test('unknown sends a Virgo page view without overriding server consent', async 
     calls.push(JSON.parse(init.body));
     return { ok: true, text: async () => JSON.stringify({ success: true, data: { consentStatus: 'granted' } }) };
   } });
-  b.doc.currentScript.onload();
   assert.equal(b.win.hrd.consentStatus().data.consent, 'unknown');
   await b.win.hrd.pageview('https://shop.example/');
-  b.timers.shift().fn();
   await flush();
   assert.equal(b.win.hrd.consentStatus().data.consent, 'unknown');
   assert.equal(calls.length, 1);

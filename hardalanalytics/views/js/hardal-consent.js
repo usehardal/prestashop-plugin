@@ -1,4 +1,4 @@
-window.HardalConsent = function (win, config, post, changed) {
+window.HardalConsent = function (win, config) {
   function normalizeConsent(value) {
     if (value === 'granted' || value === 'denied') return value;
     if (!value || typeof value !== 'object') return null;
@@ -21,7 +21,7 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   function confirmed() {
-    return granted() && successful === version && readConsent(tracker) === 'granted';
+    return active && decision === 'granted' && readConsent(tracker) === 'granted';
   }
 
   function readConsent(hrd) {
@@ -56,29 +56,23 @@ window.HardalConsent = function (win, config, post, changed) {
     return clean;
   }
 
-  function savedConsent(win, liveOnly) {
+  function savedConsent(win) {
     try {
       var value = win.hardalAnalyticsConsent;
       if (typeof value === 'function') return hardalConsent(value());
-      return liveOnly ? null : hardalConsent(value);
+      return hardalConsent(value);
     } catch (error) { return null; }
   }
 
-  var decision = savedConsent(win);
+  var decision = savedConsent(win) || (config.savedGrant ? 'granted' : null);
   var version = 1;
   var applied = 0;
-  var successful = 0;
-  var requested = 0;
-  var tracker;
-  var original;
+  var tracker = win.hrd;
+  var identity = config.accountEvent === 'login' || config.accountEvent === 'sign_up' ? config.identity : null;
   var active = true;
-  var recheck = false;
-  var script;
   var attempt = 0;
   var retrying = 0;
   var RETRY_MS = 2000;
-
-  function granted() { return active && decision === 'granted'; }
 
   function consentEvent(value) {
     // A bare grant on a shared event bus has no analytics category.
@@ -91,11 +85,9 @@ window.HardalConsent = function (win, config, post, changed) {
 
   function applyConsent(next) {
     if (!next) return;
-    recheck = false;
     if (next === decision) return;
     decision = next;
     version++;
-    if (script) script.setAttribute('data-consent', decision);
     return sync();
   }
 
@@ -109,18 +101,9 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   function sync() {
-    if (!win.hrd || (!active && decision === 'granted')) return;
-    if (!original && typeof win.hrd.consent === 'function') {
-      tracker = win.hrd;
-      original = tracker.consent.bind(tracker);
-      tracker.consent = function (value) {
-        return consent(value === 'granted' ? 'granted' : 'denied');
-      };
-    }
+    if (!active || !tracker || typeof tracker.consent !== 'function') return;
     var stamp = version;
-    if (decision && original && retrying !== stamp && (applied !== stamp ||
-        (successful === stamp && readConsent(tracker) !== decision))) {
-      successful = 0;
+    if (decision && retrying !== stamp && applied !== stamp) {
       applied = stamp;
       var current = ++attempt;
       function failed() {
@@ -129,22 +112,29 @@ window.HardalConsent = function (win, config, post, changed) {
         retrying = stamp;
         win.setTimeout(function () {
           if (retrying !== stamp || version !== stamp) return;
+          if (decision === 'granted' && readConsent(tracker) === 'denied') {
+            decision = 'denied';
+            version++;
+            return;
+          }
           retrying = 0;
           sync();
         }, RETRY_MS);
       }
       var result;
-      try { result = original(decision); } catch (error) { failed(); return; }
+      try { result = tracker.consent(decision); } catch (error) { failed(); return; }
       return Promise.resolve(result).then(function (response) {
         if (stamp !== version || current !== attempt) settled();
         else if (response && response.success === true && readConsent(tracker) === decision) {
-          successful = stamp;
-          changed();
+          identify();
+        } else if (decision === 'granted' && readConsent(tracker) === 'denied') {
+          // A direct tracker revocation takes precedence over an outstanding grant.
+          decision = 'denied';
+          version++;
         } else failed();
         return response;
       }, failed);
     }
-    if (active) changed();
   }
 
   function allowed() {
@@ -154,28 +144,13 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   function identify() {
-    if (config.identify !== true || !config.identityUrl || !confirmed() || requested === version || !tracker ||
-        typeof tracker.identify !== 'function') return;
-    var stamp = requested = version;
-    post(config.identityUrl, { consent: decision }).then(function (body) {
-      if (stamp !== version || !confirmed() || !body.ok || !body.userId) return;
-      return tracker.identify(String(body.userId), nonEmptyTraits(body.traits));
-    }).catch(function () {
-      if (stamp === version) requested = 0;
-    }).then(function () { settled(); });
-  }
-
-  function insert(tag) {
-    if (script) return;
-    script = win.document.createElement('script');
-    script.async = true;
-    ['tenant-id', 'source-id', 'auto-track', 'spa'].forEach(function (name) {
-      script.setAttribute('data-' + name, tag.getAttribute('data-' + name));
-    });
-    if (decision) script.setAttribute('data-consent', decision);
-    script.src = tag.dataset.src;
-    script.onload = sync;
-    win.document.head.appendChild(script);
+    if (!identity || !identity.userId || !confirmed() || typeof tracker.identify !== 'function') return;
+    var customer = identity;
+    identity = null;
+    try {
+      Promise.resolve(tracker.identify(String(customer.userId), nonEmptyTraits(customer.traits)))
+        .catch(function () {});
+    } catch (error) {}
   }
 
   [win, win.document].forEach(function (target) {
@@ -188,17 +163,15 @@ window.HardalConsent = function (win, config, post, changed) {
     }
   });
   return {
-    consent, consentEvent, insert, sync, identify, allowed, granted,
-    version: function () { return version; },
-    pause: function (restore) {
+    consent, consentEvent, sync, allowed,
+    pause: function () {
       active = false;
+      identity = null;
       version++;
-      if (restore) consent(savedConsent(win));
-      recheck = !restore;
     },
     resume: function () {
       active = true;
-      if (recheck) consent(savedConsent(win, true));
+      consent(savedConsent(win));
       sync();
     },
   };

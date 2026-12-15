@@ -54,7 +54,7 @@ class HardalScriptTagBuilder
     {
         $src = rtrim((string) $trackingDomain, '/') . '/tracker.js';
 
-        return '<script type="application/json" id="hardalanalytics-tracker" data-src="' . $this->escape($src) . '"'
+        return '<script defer src="' . $this->escape($src) . '"'
             . ' data-tenant-id="' . $this->escape($tenantId) . '"'
             . ' data-source-id="' . $this->escape($sourceId) . '"'
             . ' data-auto-track="' . ($autoTrack ? 'true' : 'false') . '"'

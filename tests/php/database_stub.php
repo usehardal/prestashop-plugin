@@ -5,6 +5,53 @@ define('_DB_PREFIX_', 'ps_');
 class Db
 {
     private static $instance;
+    public const REPLACE = 3;
+    public $grant = false;
+
+    public function getValue($sql, $cache)
+    {
+        $this->sql[] = $sql;
+        return $this->grant;
+    }
+
+    private function matches($row, $where)
+    {
+        if ($row['table'] !== 'hardal_account') {
+            return false;
+        }
+        if (strpos($where, 'expires < ') === 0) {
+            return $row['expires'] < time();
+        }
+        foreach (['id_shop', 'id_customer', 'id_session'] as $field) {
+            if (strpos($where, $field . ' = ' . $row[$field] . ' ') === false) {
+                return false;
+            }
+        }
+        return $row['expires'] >= time();
+    }
+
+    public function getRow($sql, $cache)
+    {
+        foreach ($this->rows as $row) {
+            if ($this->matches($row, $sql)) {
+                return $row;
+            }
+        }
+        return false;
+    }
+
+    public function delete($table, $where)
+    {
+        $this->affected = 0;
+        foreach ($this->rows as $id => $row) {
+            if ($this->matches($row, $where)) {
+                unset($this->rows[$id]);
+                ++$this->affected;
+            }
+        }
+        return true;
+    }
+
     public const INSERT_IGNORE = 2;
     public $rows = [];
     public $sql = [];
@@ -22,6 +69,16 @@ class Db
     {
         $this->affected = 0;
         foreach ($this->rows as $row) {
+            if ($table === 'hardal_account') {
+                if ($row['table'] === $table && $data['id_session'] === $row['id_session']
+                    && $data['id_customer'] === $row['id_customer'] && $data['id_shop'] === $row['id_shop']) {
+                    if ($type === self::REPLACE) {
+                        $this->rows[$row['id']] = $data + $row;
+                    }
+                    return true;
+                }
+                continue;
+            }
             if ($type === self::INSERT_IGNORE && $row['table'] === $table &&
                 $data['transaction_hash'] === $row['transaction_hash']) {
                 return true;
@@ -61,6 +118,7 @@ class Shop
     public const CONTEXT_ALL = 4;
     public const CONTEXT_GROUP = 2;
     public const CONTEXT_SHOP = 1;
+    public static $multishop = true;
     public static $contexts = [];
     public static $scope = self::CONTEXT_SHOP;
 
@@ -71,7 +129,7 @@ class Shop
 
     public static function isFeatureActive()
     {
-        return true;
+        return self::$multishop;
     }
 
     public static function getContext()

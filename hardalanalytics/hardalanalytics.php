@@ -3,8 +3,7 @@
  * Hardal Analytics for PrestaShop 8 and 9.
  *
  * Injects the Hardal tracker and sends Hardal standard commerce and account
- * events. Identify runs only after consent is granted, and customer traits are
- * never written into the page HTML.
+ * events. Identify runs only after consent is granted at login or registration.
  *
  * @author    Hardal
  * @copyright 2026 Hardal
@@ -24,19 +23,18 @@ require_once __DIR__ . '/classes/HardalProducts.php';
 require_once __DIR__ . '/classes/HardalAccount.php';
 require_once __DIR__ . '/classes/HardalBasket.php';
 require_once __DIR__ . '/classes/HardalRecords.php';
+require_once __DIR__ . '/classes/HardalStorefront.php';
 
 class Hardalanalytics extends Module
 {
-    use HardalConfiguration, HardalProducts, HardalAccount, HardalBasket, HardalRecords;
+    use HardalConfiguration, HardalProducts, HardalAccount, HardalBasket, HardalRecords, HardalStorefront;
 
     private const HOOKS = [
         'displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent',
-        'actionAuthentication', 'actionCustomerAccountAdd',
+        'actionAuthentication', 'actionCustomerAccountAdd', 'actionOutputHTMLBefore',
     ];
     private const ACCOUNT_EVENT_TTL = 600;
     private const LIST_LIMIT = 48;
-
-    private const PAYMENT_MODULES = ['ps_wirepayment', 'ps_cashondelivery', 'ps_checkpayment'];
 
     public const KEY_DOMAIN = 'HARDALANALYTICS_TRACKING_DOMAIN';
     public const KEY_TENANT = 'HARDALANALYTICS_TENANT_ID';
@@ -56,8 +54,8 @@ class Hardalanalytics extends Module
 
     private const LISTING_PAGES = ['category', 'search', 'manufacturer', 'supplier', 'new-products', 'best-sales', 'prices-drop'];
 
-    /** @var array|null */
-    private $pendingSettings = null;
+    /** @var bool */
+    private $pendingConfig = false;
 
     public function __construct()
     {
@@ -142,7 +140,7 @@ class Hardalanalytics extends Module
 
     private function installTracking()
     {
-        foreach (self::HOOKS as $hook) {
+        foreach (array_merge(self::HOOKS, $this->responseHooks()) as $hook) {
             if (!$this->registerHook($hook)) {
                 return false;
             }
@@ -167,6 +165,9 @@ class Hardalanalytics extends Module
     private function uninstallHardal()
     {
         $deleted = Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_purchase`');
+        if (!Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_account`')) {
+            $deleted = false;
+        }
         foreach (array_merge(self::configurationKeys(), ['HARDALANALYTICS_IDENTIFY']) as $key) {
             if (!Configuration::deleteByName($key)) {
                 $deleted = false;
@@ -184,7 +185,8 @@ class Hardalanalytics extends Module
 
     public function hookDisplayHeader($params)
     {
-        if ($this->headerSent || !$this->shouldOutput()) {
+        if ($this->headerSent || !empty($this->context->controller->ajax)
+            || !$this->shouldOutput() || $this->sensitiveRequest()) {
             return '';
         }
 
@@ -198,13 +200,16 @@ class Hardalanalytics extends Module
             return '';
         }
 
+        if (!headers_sent()) {
+            header('Cache-Control: private, no-store');
+        }
         $this->headerSent = true;
         // Product search and contactform submission processing run after displayHeader.
         $config = '';
         if ($this->contactSubmission() || in_array($this->pageName(), self::LISTING_PAGES, true)) {
-            $this->pendingSettings = $ready['settings'];
+            $this->pendingConfig = true;
         } else {
-            $config = $this->renderConfig($ready['settings']);
+            $config = $this->renderConfig();
         }
         $html = $tag . $config;
         foreach (['cart', 'consent', 'catalog', 'events'] as $script) {
@@ -217,19 +222,22 @@ class Hardalanalytics extends Module
 
     public function hookDisplayBeforeBodyClosingTag($params)
     {
-        if ($this->pendingSettings === null || !$this->shouldOutput()) {
+        if (!$this->pendingConfig || !$this->shouldOutput()) {
             return '';
         }
 
-        $settings = $this->pendingSettings;
-        $this->pendingSettings = null;
+        $this->pendingConfig = false;
 
-        return $this->renderConfig($settings);
+        return $this->renderConfig();
     }
 
-    private function renderConfig(array $settings)
+    private function renderConfig()
     {
-        $json = $this->jsonForScript($this->pageConfig($settings));
+        try {
+            $json = $this->jsonForScript($this->pageConfig());
+        } catch (Throwable $error) {
+            return '';
+        }
 
         return $json === '' ? '' : '<script type="application/json" id="hardalanalytics-config">' . $json . '</script>';
     }
@@ -246,7 +254,7 @@ class Hardalanalytics extends Module
         return !empty($object->id);
     }
 
-    public function trackingScope()
+    private function trackingScope()
     {
         if (!$this->shouldOutput()) {
             return '';
@@ -304,21 +312,6 @@ class Hardalanalytics extends Module
         }
 
         return strtoupper(trim((string) $currency->iso_code));
-    }
-
-    private function snapshotUrl()
-    {
-        return $this->moduleUrl('snapshot');
-    }
-
-    private function moduleUrl($controller)
-    {
-        $link = isset($this->context->link) ? $this->context->link : null;
-        if (!is_object($link) || !method_exists($link, 'getModuleLink')) {
-            return '';
-        }
-
-        return (string) $link->getModuleLink($this->name, $controller, ['ajax' => 1], true);
     }
 
     private function smartyListing()
@@ -407,7 +400,7 @@ class Hardalanalytics extends Module
             $base = rtrim($root, '/') . '/modules/' . $this->name . '/';
         }
 
-        return rtrim($base, '/') . '/views/js/hardal-' . $script . '.js?v=' . rawurlencode((string) $this->version) . '-2';
+        return rtrim($base, '/') . '/views/js/hardal-' . $script . '.js?v=' . rawurlencode((string) $this->version) . '-3';
     }
 
     private function jsonForScript($value)
@@ -425,41 +418,31 @@ class Hardalanalytics extends Module
         return $this->pageName() === 'contact' && isset($_POST['submitMessage']);
     }
 
-    private function pageConfig(array $settings)
+    private function pageConfig()
     {
         $page = $this->pageName();
-        $list = null;
-        if (in_array($page, self::LISTING_PAGES, true)) {
-            $listing = $this->smartyListing();
-            $meta = $this->listMeta($page, $listing);
-            $pairs = [];
-            foreach ($this->listingArray($listing['products'] ?? []) as $product) {
-                $row = $this->listingArray($product, ['id_product', 'id_product_attribute']);
-                if (!empty($row['id_product'])) {
-                    $pairs[] = (int) $row['id_product'] . '-' . (int) ($row['id_product_attribute'] ?? 0);
-                }
-                if (count($pairs) >= self::LIST_LIMIT) {
-                    break;
-                }
-            }
-            $list = ['item_list_id' => $meta['id'], 'item_list_name' => $meta['name'], 'products' => $pairs];
-        }
-        $identify = $this->identifyEnabled($settings);
-
-        return [
-            'paymentModules' => self::PAYMENT_MODULES,
-            'moduleId' => (int) ($this->id ?? 0),
-            'scope' => $this->trackingScope(),
+        $account = $this->consumeAccountEvent();
+        $config = [
+            'moduleId' => (int) $this->id,
+            'savedGrant' => $this->savedGrant(),
+            'accountEvent' => $account,
+            'identity' => $account ? $this->buildIdentity() : null,
             'page' => $page,
             'contactSent' => $this->contactSubmission()
                 && empty($this->context->controller->errors)
                 && !empty($this->context->controller->success),
-            'productId' => $page === 'product' ? (int) Tools::getValue('id_product') : 0,
-            'attribute' => $page === 'product' ? (int) Tools::getValue('id_product_attribute') : 0,
-            'snapshotUrl' => $this->snapshotUrl(),
-            'identityUrl' => $identify ? $this->moduleUrl('identity') : '',
-            'identify' => $identify,
-            'list' => $list,
+            'cart' => $this->cartData(),
         ];
+        if (in_array($page, self::LISTING_PAGES, true)) {
+            $config['list'] = $this->listData($this->smartyListing());
+        } elseif ($page === 'product') {
+            $config['product'] = $this->productData((int) Tools::getValue('id_product_attribute'));
+        } elseif ($page === 'order-confirmation') {
+            $config['purchase'] = $this->servePurchase(
+                (int) Tools::getValue('id_cart'), Tools::getValue('key', Tools::getValue('secure_key'))
+            );
+        }
+
+        return $config;
     }
 }

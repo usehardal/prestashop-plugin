@@ -1,7 +1,6 @@
 window.HardalCatalog = (function () {
-  var LIST_LIMIT = 48;
 
-  function selection(location, config) {
+  function selection(location) {
     var query = new URLSearchParams(location.search || '');
     var groups = [];
     query.forEach(function (value, key) {
@@ -11,9 +10,8 @@ window.HardalCatalog = (function () {
       return (/^(\d+)-/.exec(part) || [])[1];
     }).filter(Boolean);
     return {
-      idProduct: config.productId, quantity: 1,
       attributes: (hash.length ? hash : groups).join(','),
-      idProductAttribute: Number(query.get('id_product_attribute') || config.attribute || 0),
+      idProductAttribute: Number(query.get('id_product_attribute') || 0),
     };
   }
 
@@ -54,86 +52,18 @@ window.HardalCatalog = (function () {
     };
   }
 
-  function bind(win, config, snapshot, send, ready, impressions, consentVersion) {
+  function bind(win, config, send, ready, impressions) {
     var doc = win.document;
     var list = config.list;
-    var payload;
-    var signature;
-    var revision = 0;
-    var selected = '';
-    var viewRevision = 0;
-    var resolved;
+    var product = config.product;
     var lastQuick;
-    var pendingClicks = [];
-    var heartObservers = new WeakMap();
-    var currentProduct;
     var wishes = new Set();
-    var clickedHearts = new Set();
     var WISH_WINDOW_MS = 1000;
-    var WISH_DIALOG_MS = 120000; // Bound observation when the shopper dismisses the picker.
-
-    function view(parsed) {
-      if (!parsed.idProduct || !config.snapshotUrl) return;
-      var key = JSON.stringify(parsed);
-      if (selected === key) return;
-      selected = key;
-      currentProduct = parsed;
-      var version = ++viewRevision;
-      product(parsed.idProduct, parsed.idProductAttribute, parsed.attributes).then(function (body) {
-        if (version !== viewRevision) return;
-        if (!body.ok) { selected = ''; return; }
-        currentProduct = { idProduct: parsed.idProduct, idProductAttribute: body.attribute };
-        if (resolved === body.attribute) return;
-        resolved = body.attribute;
-        if (impressions || version > 1) send('view_item', body.payload);
-      });
-    }
-
-    function product(id, attr, groups) {
-      var data = { id_product: id, id_product_attribute: attr || 0, quantity: 1 };
-      if (groups) data.attributes = groups;
-      return snapshot(data);
-    }
-
-    function current() { view(selection(win.location || {}, config)); }
-
-    function refresh(silent) {
-      if (!list || !doc || !doc.querySelectorAll) return;
-      var ids = [];
-      var nodes = doc.querySelectorAll('#js-product-list [data-id-product], #products .product-miniature[data-id-product]');
-      for (var i = 0; i < nodes.length && ids.length < LIST_LIMIT; i++) {
-        var found = productIds(nodes[i]);
-        if (!found) continue;
-        var pair = found.id + '-' + found.attr;
-        if (ids.indexOf(pair) < 0) ids.push(pair);
-      }
-      if (!ids.length && signature === undefined && list.products) ids = list.products;
-      var next = ids.join(',');
-      if (signature === next) return;
-      signature = next;
-      var version = ++revision;
-      list.map = {};
-      payload = null;
-      pendingClicks.length = 0;
-      if (!next) return;
-      snapshot({ scope: 'list', item_list_id: list.item_list_id, item_list_name: list.item_list_name,
-        products: next }).then(function (body) {
-        if (version !== revision) return;
-        if (!body.ok) { signature = ''; return; }
-        payload = body.payload;
-        body.productKeys.forEach(function (key, index) { list.map[key] = index; });
-        if (silent !== true && (impressions || version > 1)) send('view_item_list', payload);
-        pendingClicks.splice(0).forEach(function (click) {
-          if (click.version === consentVersion()) select(click.found);
-        });
-      });
-    }
 
     function select(found) {
-      if (!found || !list || !list.map) return;
-      var index = list.map[found.id + ':' + found.attr];
-      if (index == null) return;
-      var item = selectItemPayload(payload, index);
+      if (!found || !list) return;
+      var index = list.keys.indexOf(found.id + ':' + found.attr);
+      var item = selectItemPayload(list.payload, index);
       if (item) send('select_item', item);
     }
 
@@ -141,151 +71,47 @@ window.HardalCatalog = (function () {
       if (!event || event.success === false || event.error || event.hasError) return;
       var found = productIds(event.product || event.reason || event);
       if (!found) return;
-      // Some themes confirm only the product, even for a non-default combination.
-      var candidates = Array.from(clickedHearts).filter(function (heart) {
-        return heart.version === consentVersion() && String(heart.id) === String(found.id) && heart.current();
-      });
-      if (!Number(found.attr) && candidates.length) {
-        // A product-only signal has no variant to match. Use the most recent click.
-        fallbackWish(candidates[candidates.length - 1]);
-        return;
-      }
-      if (wishes.has(wishKey(found))) return;
-      // The newest click may receive theme success before its observer runs.
-      var latest = candidates[candidates.length - 1];
-      var clicked = candidates.reverse().find(function (heart) {
-        return (heart === latest || heart.waiting) && Number(heart.attr) === Number(found.attr);
-      }) || latest;
-      if (clicked && !clicked.confirmed) {
-        if (clicked.groups || Number(clicked.attr) !== Number(found.attr)) {
-          clicked.snapshot = clicked.result = null;
+      var key = found.id + ':' + found.attr;
+      var payload;
+      if (product && product.id === Number(found.id) && (!Number(found.attr) || product.attribute === Number(found.attr))) {
+        payload = product.payload;
+      } else if (list) {
+        var index = list.keys.indexOf(key);
+        if (index < 0 && !Number(found.attr)) {
+          var matches = list.keys.filter(function (pair) { return pair.split(':')[0] === String(found.id); });
+          if (matches.length === 1) index = list.keys.indexOf(matches[0]);
         }
-        clicked.attr = found.attr;
-        clicked.groups = '';
-        found = clicked;
+        if (index < 0) return;
+        var item = Object.assign({}, list.payload.items[index]);
+        delete item.index;
+        payload = { currency: list.currency, value: item.price, items: [item] };
       }
-      sendWish(found);
+      if (!payload || wishes.has(payload.items[0].item_id)) return;
+      var sku = payload.items[0].item_id;
+      wishes.add(sku);
+      win.setTimeout(function () { wishes.delete(sku); }, WISH_WINDOW_MS);
+      send('add_to_wishlist', payload);
     }
 
-    function fallbackWish(found) {
-      // Prefer an explicit theme confirmation over potentially stale button data.
-      if (found.waiting || found.confirmed) return;
-      found.waiting = true;
-      found.snapshot = product(found.id, found.attr, found.groups);
-      found.snapshot.then(function (body) { found.result = body; });
-      win.setTimeout(function () {
-        found.waiting = false;
-        if (found.version !== consentVersion()) return;
-        sendWish(found);
-      }, WISH_WINDOW_MS);
-    }
-
-    function wishKey(found) {
-      return consentVersion() + ':' + found.id + ':' + (found.groups || '') + ':' + found.attr;
-    }
-
-    function sendWish(found) {
-      var version = consentVersion();
-      var key = wishKey(found);
-      if (found.confirmed) return;
-      found.confirmed = true;
-      if (clickedHearts.has(found)) win.setTimeout(function () { clickedHearts.delete(found); }, WISH_WINDOW_MS);
-      if (wishes.has(key)) return;
-      wishes.add(key);
-      win.setTimeout(function () { wishes.delete(key); }, WISH_WINDOW_MS);
-      function deliver(body) {
-        if (body.ok && version === consentVersion()) send('add_to_wishlist', body.payload);
-      }
-      if (found.result) deliver(found.result);
-      else (found.snapshot || product(found.id, found.attr, found.groups)).then(deliver);
-    }
-
-    win.addEventListener('pagehide', function () {
-      clickedHearts.forEach(function (heart) {
-        if (heart.result && heart.version === consentVersion()) sendWish(heart);
-      });
-    });
-
-    // blockwishlist uses a private Vue bus. Watch only the empty heart the shopper clicked.
-    function watchHeart(target) {
-      var button = target && target.closest && target.closest('.wishlist-button-add');
-      if (!button || !button.querySelector || !win.MutationObserver) return;
-      var previous = heartObservers.get(button);
-      if (previous) {
-        previous.observer.disconnect();
-        clickedHearts.delete(previous.found);
-      }
-      function icon() {
-        var node = button.querySelector('i');
-        return node && node.textContent.trim();
-      }
-      if (icon() !== 'favorite_border') return;
-      function buttonProduct() { return productIds(button.closest('[data-id-product]')); }
-      var found = buttonProduct();
-      var original = JSON.stringify(found);
-      var viewAtClick = viewRevision;
-      if (currentProduct && (!found || (!Number(found.attr) && String(found.id) === String(currentProduct.idProduct)))) {
-        found = { id: currentProduct.idProduct, attr: currentProduct.idProductAttribute, groups: currentProduct.attributes };
-      }
-      if (!found) return;
-      found.current = function () {
-        return original === JSON.stringify(buttonProduct()) &&
-          (String(found.id) !== String(config.productId) || viewAtClick === viewRevision);
-      };
-      found.version = consentVersion();
-      clickedHearts.forEach(function (earlier) {
-        if (String(earlier.id) === String(found.id) && Number(earlier.attr) === Number(found.attr) &&
-            earlier.groups === found.groups) {
-          earlier.observer.disconnect();
-          clickedHearts.delete(earlier);
-        }
-      });
-      clickedHearts.add(found);
-      var observer = new win.MutationObserver(function () {
-        if (icon() !== 'favorite') return;
-        observer.disconnect();
-        heartObservers.delete(button);
-        // A reused button can reflect a different, already saved combination.
-        if (!found.current() || found.version !== consentVersion()) {
-          clickedHearts.delete(found);
-          return;
-        }
-        fallbackWish(found);
-      });
-      found.observer = observer;
-      var watch = { observer, found };
-      heartObservers.set(button, watch);
-      win.setTimeout(function () {
-        clickedHearts.delete(found);
-        if (heartObservers.get(button) !== watch) return;
-        observer.disconnect();
-        heartObservers.delete(button);
-      }, WISH_DIALOG_MS);
-      observer.observe(button, { childList: true, subtree: true, characterData: true });
-    }
-
-    doc.addEventListener('click', function (event) { watchHeart(event.target); }, true);
-    if (config.page === 'product') {
-      current();
-      win.addEventListener('hashchange', current);
-    }
+    if (impressions && product) send('view_item', product.payload);
     if (impressions && config.page === 'search') {
       var term = new URLSearchParams((win.location || {}).search || '').get('s');
       if (term && term.trim() && !/@|(?:token|key)=/i.test(term)) send('search', { search_term: term.trim() });
     }
-    if (list && !payload) refresh();
+    if (impressions && list) send('view_item_list', list.payload);
     ready(function (ps) {
-      ps.on('updateProductList', function () {
-        if (win.requestAnimationFrame) win.requestAnimationFrame(refresh);
-        else refresh();
+      ps.on('updateProductList', function (event) {
+        var next = event && event.hardal;
+        var changed = next && (!list || list.keys.join() !== next.keys.join());
+        list = next;
+        if (changed) send('view_item_list', list.payload);
       });
       ps.on('updatedProduct', function (event) {
-        if (config.page !== 'product') return;
-        var ids = productIds(event);
-        if (ids && Number(ids.id) !== Number(config.productId)) return;
-        var attr = event && (event.id_product_attribute || event.idProductAttribute);
-        if (attr) view({ idProduct: config.productId, quantity: 1, idProductAttribute: Number(attr) });
-        else current();
+        var next = event && event.hardal;
+        if (config.page !== 'product' || !next || (product && product.id !== next.id)) return;
+        var changed = !product || product.attribute !== next.attribute;
+        product = next;
+        if (changed) send('view_item', product.payload);
       });
       ps.on('clickQuickView', function (source) {
         if (source && typeof source.target === 'object') source = source.target;
@@ -303,26 +129,9 @@ window.HardalCatalog = (function () {
       ps.on('addedToWishlist', wishlist);
     });
     var selectPromotion = promotions(win, send, ready, impressions);
-    return {
-      click: function (target) {
-        selectPromotion(target);
-        var found = productFromClick(target, doc);
-        if (found && list && signature && !payload) {
-          if (pendingClicks.length === LIST_LIMIT) pendingClicks.shift();
-          pendingClicks.push({ found, version: consentVersion() });
-        } else select(found);
-      },
-      restore: function () {
-        if (!list) return;
-        // Invalidate prices without counting another impression or reviving an empty list.
-        var pairs = signature;
-        signature = null;
-        if (pairs && !doc.querySelector('#js-product-list, #products')) {
-          list.products = pairs.split(',');
-          signature = undefined;
-        }
-        refresh(true);
-      },
+    return function (target) {
+      selectPromotion(target);
+      select(productFromClick(target, doc));
     };
   }
 
@@ -365,7 +174,7 @@ window.HardalCatalog = (function () {
         // Classic swatches link to another combination without its dataset.
         if (current.matches && current.matches('.variant-links a, .color, .texture')) {
           if (!current.href) return null;
-          linked = selection(new URL(current.href, doc.baseURI), {});
+          linked = selection(new URL(current.href, doc.baseURI));
           if (linked.attributes || !(linked.idProductAttribute > 0)) return null;
         }
         clickable = true;

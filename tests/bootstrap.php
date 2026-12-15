@@ -1,7 +1,6 @@
 <?php
 
 define('_PS_VERSION_', '9.0.0');
-define('_COOKIE_KEY_', random_bytes(32));
 require __DIR__ . '/php/database_stub.php';
 
 $GLOBALS['hardal_passed'] = 0;
@@ -70,6 +69,16 @@ function check_eq($actual, $expected, $name)
 class Module
 {
     public $id = 19;
+
+    public static function getInstanceByName($name)
+    {
+        return $name === 'ps_wirepayment' ? (object) ['displayName' => 'Bank transfer'] : false;
+    }
+
+    public static function isEnabled($name)
+    {
+        return $name === 'psgdpr';
+    }
     public static $uninstalls = 0;
 
     public $name;
@@ -205,11 +214,6 @@ class Tools
         return !empty(self::$submitted[$key]);
     }
 
-    public static function getToken($page = true)
-    {
-        return 'fixture';
-    }
-
     public static function getAdminTokenLite($tab)
     {
         return 'test-token';
@@ -241,11 +245,6 @@ class Context
 
 class Link
 {
-    public function getModuleLink($module, $controller = null, array $params = [], $ssl = null, $idLang = null, $idShop = null, $relativeProtocol = false)
-    {
-        return 'https://shop.example/module/' . $module . '/' . $controller . '?ajax=1';
-    }
-
     public function getAdminLink($controller, $withToken = true, $sfRouteParams = [], $params = [])
     {
         return 'index.php?controller=' . $controller;
@@ -566,8 +565,6 @@ class Order
 
 class HardalTestCookie
 {
-    public $hardal_account_event;
-    public $hardal_account_time;
     public $session_id = '';
     public $id_guest;
     public $writes = 0;
@@ -582,6 +579,7 @@ class HardalTestCookie
 class StorefrontController
 {
     public $php_self = 'index';
+    public $ajax = false;
     protected $id_product_attribute = 0;
 
     public function getLanguages()
@@ -673,6 +671,6 @@ function configFromHtml($html)
 
 function trackerSettingsCount($html)
 {
-    preg_match_all('/<script\b[^>]* data-src="[^"]*\/tracker\.js"/', $html, $matches);
+    preg_match_all('/<script\b[^>]* src="[^"]*\/tracker\.js"/', $html, $matches);
     return count($matches[0]);
 }
