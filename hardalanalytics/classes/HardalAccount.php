@@ -85,7 +85,7 @@ trait HardalAccount
             $settings = $this->readSettings();
         }
 
-        return $this->validator->normalizeSwitch(isset($settings['identify']) ? $settings['identify'] : null, true);
+        return $this->validator->normalizeSwitch(isset($settings['identify']) ? $settings['identify'] : null, false);
     }
 
     private function putTrait(array &$traits, $key, $value)

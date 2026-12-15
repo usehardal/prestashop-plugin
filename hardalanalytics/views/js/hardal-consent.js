@@ -3,9 +3,21 @@ window.HardalConsent = function (win, config, post, changed) {
     if (value === 'granted' || value === 'denied') return value;
     if (!value || typeof value !== 'object') return null;
     var analytics = value.analytics_storage != null ? value.analytics_storage : value.analytics;
-    if (analytics == null && typeof value.accepted === 'boolean') analytics = value.accepted;
+    if (analytics == null) analytics = value.statistics;
     if (typeof analytics === 'boolean') return analytics ? 'granted' : 'denied';
-    return normalizeConsent(analytics != null ? analytics : value.detail || value.consent);
+    if (analytics != null) return normalizeConsent(analytics);
+    var nested = value.detail || value.consent;
+    if (nested === 'denied') return 'denied';
+    var category = typeof nested === 'object' && normalizeConsent(nested);
+    return category || (value.accepted === false ? 'denied' : null);
+  }
+
+  function hardalConsent(value) {
+    var decision = normalizeConsent(value);
+    if (!decision && value && typeof value === 'object' && value.consent === 'granted' &&
+        !('analytics_storage' in value) && !('analytics' in value) && !('statistics' in value) &&
+        !('accepted' in value) && !('detail' in value)) return 'granted';
+    return decision;
   }
 
   function confirmed() {
@@ -47,8 +59,8 @@ window.HardalConsent = function (win, config, post, changed) {
   function savedConsent(win, liveOnly) {
     try {
       var value = win.hardalAnalyticsConsent;
-      if (typeof value === 'function') return normalizeConsent(value());
-      return liveOnly ? null : normalizeConsent(value);
+      if (typeof value === 'function') return hardalConsent(value());
+      return liveOnly ? null : hardalConsent(value);
     } catch (error) { return null; }
   }
 
@@ -68,8 +80,16 @@ window.HardalConsent = function (win, config, post, changed) {
 
   function granted() { return active && decision === 'granted'; }
 
+  function consentEvent(value) {
+    // A bare grant on a shared event bus has no analytics category.
+    if (value !== 'granted') return applyConsent(normalizeConsent(value));
+  }
+
   function consent(value) {
-    var next = normalizeConsent(value);
+    return applyConsent(hardalConsent(value));
+  }
+
+  function applyConsent(next) {
     if (!next) return;
     recheck = false;
     if (next === decision) return;
@@ -134,7 +154,7 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   function identify() {
-    if (!config.identityUrl || !confirmed() || requested === version || !tracker ||
+    if (config.identify !== true || !config.identityUrl || !confirmed() || requested === version || !tracker ||
         typeof tracker.identify !== 'function') return;
     var stamp = requested = version;
     post(config.identityUrl, { consent: decision }).then(function (body) {
@@ -159,8 +179,8 @@ window.HardalConsent = function (win, config, post, changed) {
   }
 
   [win, win.document].forEach(function (target) {
-    target.addEventListener('cookieConsent', consent);
-    target.addEventListener('updateConsent', consent);
+    target.addEventListener('cookieConsent', consentEvent);
+    target.addEventListener('updateConsent', consentEvent);
   });
   win.document.addEventListener('change', function (event) {
     if (config.moduleId && event.target.id === 'psgdpr_consent_checkbox_' + config.moduleId) {
@@ -168,7 +188,7 @@ window.HardalConsent = function (win, config, post, changed) {
     }
   });
   return {
-    consent, insert, sync, identify, allowed, granted,
+    consent, consentEvent, insert, sync, identify, allowed, granted,
     version: function () { return version; },
     pause: function (restore) {
       active = false;

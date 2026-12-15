@@ -1,7 +1,24 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { browser, deferred, flush, payload } = require('./browser.cjs');
-const account = { signedIn: true, consent: () => 'granted' };
+const { browser, cart, deferred, flush, payload } = require('./browser.cjs');
+const granted = 'granted';
+const denied = 'denied';
+const account = { signedIn: true, config: { identify: true }, consent: () => 'granted' };
+
+test('a stale consent bridge skips shared-bus consent listeners', async () => {
+  const b = browser({ beforeEvents(win) {
+    const create = win.HardalConsent;
+    win.HardalConsent = (...args) => {
+      const bridge = create(...args);
+      delete bridge.consentEvent;
+      return bridge;
+    };
+  } });
+  await flush();
+  b.ps.emit('cookieConsent', { consent: granted });
+  b.ps.emit('updateConsent', { consent: granted });
+  assert.deepEqual(b.signals, []);
+});
 
 test('direct hrd.consent revocation invalidates pending identity', async () => {
   const wait = deferred();
@@ -104,8 +121,32 @@ test('a transferred selection cannot be handed off again by a second late page',
   assert.equal(store.size, 0);
 });
 
-test('saved generic acceptance and analytics-specific overrides use tracker strings', async () => {
-  const b = browser({ signedIn: true, consent: { accepted: true } });
+test('identify requires explicit enablement even with a URL and granted consent', async () => {
+  for (const identify of [undefined, false]) {
+    const b = browser({ ...account, config: { identify } });
+    await flush();
+    assert.equal(b.requests.some(r => r.data.consent), false);
+    assert.deepEqual(b.identities, []);
+  }
+});
+
+test('generic acceptance leaves consent unknown until an explicit category decides', async () => {
+  const b = browser({ signedIn: true, consent: { accepted: true }, config: { identify: true, page: 'order' }, cart: cart(1) });
+  await flush();
+  assert.equal(b.scriptsLoaded[0].attrs['data-consent'], undefined);
+  assert.deepEqual(b.names(), ['begin_checkout']);
+  b.ps.emit('updateConsent', 'granted');
+  b.ps.emit('cookieConsent', { consent: granted });
+  b.win.emit('updateConsent', { detail: { consent: granted } });
+  b.win.emit('cookieConsent', { detail: { consent: { accepted: true } } });
+  b.doc.emit('updateConsent', { detail: { accepted: true } });
+  b.ps.emit('cookieConsent', { accepted: true, consent: 'granted' });
+  await flush();
+  assert.equal(b.state.status, 'unknown');
+  assert.deepEqual(b.signals, []);
+  assert.deepEqual(b.identities, []);
+  assert.equal(b.requests.some(r => r.data.consent), false);
+  b.ps.emit('updateConsent', { accepted: false, detail: { consent: { analytics: true } } });
   await flush();
   assert.equal(b.scriptsLoaded[0].attrs['data-consent'], 'granted');
   b.doc.emit('updateConsent', { detail: { accepted: true, analytics: false } });
@@ -125,7 +166,7 @@ test('a successful response without tracker confirmation cannot unlock identity'
 });
 
 test('cache restore applies a saved string denial before resuming', async () => {
-  const b = browser({ signedIn: true, consent: 'granted' });
+  const b = browser({ ...account, consent: 'granted' });
   await flush();
   b.hide(true);
   b.win.hardalAnalyticsConsent = 'denied';
@@ -135,3 +176,83 @@ test('cache restore applies a saved string denial before resuming', async () => 
   assert.deepEqual(b.signals, ['granted', 'denied']);
   assert.equal(b.identities.length, 1);
 });
+
+test('psgdpr accepts only Hardal checkbox, CMP events revoke', async () => {
+  const b = browser({ signedIn: true, config: { identify: true } });
+  await flush();
+  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_1', checked: true } });
+  assert.deepEqual(b.requests.filter(r => r.data.consent), []);
+  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_19', checked: true } });
+  await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(b.identities)), [['7', { phone: 1234 }]]);
+  b.ps.emit('updateConsent', { analytics_storage: denied });
+  assert.equal(b.state.status, denied);
+  b.win.emit('cookieConsent', { detail: { accepted: true } });
+  await flush();
+  assert.equal(b.state.status, denied);
+  assert.equal(b.identities.length, 1);
+  b.ps.emit('updateConsent', { accepted: false, statistics: true });
+  await flush();
+  assert.equal(b.state.status, granted);
+  assert.equal(b.identities.length, 2);
+  b.ps.emit('updateConsent', { accepted: false });
+  assert.equal(b.state.status, denied);
+});
+
+test('out-of-order grants and denials converge to latest choice', async () => {
+  for (const choice of [granted, denied]) {
+    const wait = deferred();
+    let pause = false;
+    const b = browser({ signedIn: true, config: { identify: true }, signal(value, state) {
+      if (pause) return wait.promise.then(() => { state.status = value; });
+      state.status = value;
+    } });
+    await flush();
+    if (choice === granted) {
+      b.consent(granted);
+      await flush();
+      b.identities.length = 0;
+    }
+    pause = true;
+    b.consent(choice === granted ? denied : granted);
+    pause = false;
+    b.consent(choice);
+    await flush();
+    wait.resolve();
+    await flush();
+    assert.equal(b.state.status, choice);
+    assert.equal(b.identities.length, choice === granted ? 1 : 0);
+  }
+});
+
+test('Hardal API and saved getter accept explicit consent objects', async () => {
+  for (const getter of [true, false]) {
+    const b = browser({ ...account, consent: getter ? () => ({ consent: granted }) : undefined });
+    if (!getter) {
+      b.consent({ accepted: true });
+      await flush();
+      assert.deepEqual(b.signals, []);
+      b.consent({ consent: granted });
+    }
+    await flush();
+    assert.deepEqual(b.signals, [granted]);
+    assert.equal(b.identities.length, 1);
+  }
+});
+
+for (const getter of [true, false]) {
+  test(`${getter ? 'Saved getter' : 'Hardal API'} ignores ambiguous consent grants`, async () => {
+    for (const extra of [
+      { analytics: 'unknown' }, { analytics_storage: 'unknown' }, { statistics: 'unknown' },
+      { analytics: null }, { accepted: true }, { detail: { analytics: 'unknown' } },
+    ]) {
+      const value = { ...extra, consent: granted };
+      const b = browser({ ...account, consent: getter ? () => value : undefined });
+      if (!getter) b.consent(value);
+      await flush();
+      assert.equal(b.state.status, 'unknown', JSON.stringify(value));
+      assert.deepEqual(b.signals, []);
+      assert.deepEqual(b.identities, []);
+    }
+  });
+}

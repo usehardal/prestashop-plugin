@@ -35,7 +35,7 @@ function location(href) {
 }
 function browser(options = {}) {
   const config = {
-    identityUrl: '/identity', snapshotUrl: '/snapshot',
+    identify: false, identityUrl: '/identity', snapshotUrl: '/snapshot',
     scope: 'shop', moduleId: 19, page: 'index', ...options.config,
   };
   const tag = element({ 'data-tenant-id': 'tenant', 'data-source-id': 'source', 'data-auto-track': 'true', 'data-spa': 'true' });
@@ -125,7 +125,9 @@ function browser(options = {}) {
     },
   };
   const context = vm.createContext({ window: win, document: doc, URL, URLSearchParams, TextEncoder });
-  scripts.forEach(script => vm.runInContext(script, context));
+  scripts.slice(0, -1).forEach(script => vm.runInContext(script, context));
+  options.beforeEvents?.(win);
+  vm.runInContext(scripts.at(-1), context);
   return { win, doc, ps, state, scriptsLoaded, requests, hits, identities, store, writes, timers, signals, load,
     consent: value => win.HardalPrestashop.consent(value),
     names: () => hits.map(hit => hit[0]),

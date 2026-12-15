@@ -85,7 +85,7 @@ class HardalSettingsValidator
                 'tracking_domain' => $domain['value'],
                 'tenant_id' => $tenant['value'],
                 'source_id' => $source['value'],
-                'identify' => $this->normalizeSwitch($input['identify'] ?? null, true),
+                'identify' => $this->normalizeSwitch($input['identify'] ?? null, false),
                 'auto_track' => $this->normalizeSwitch(isset($input['auto_track']) ? $input['auto_track'] : null, true),
                 'spa' => $this->normalizeSwitch(isset($input['spa']) ? $input['spa'] : null, true),
             ],

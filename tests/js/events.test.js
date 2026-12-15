@@ -10,7 +10,7 @@ const miniature = { dataset: { idProduct: '3', idProductAttribute: '7' } };
 const link = { tagName: 'A', parentNode: miniature };
 const granted = 'granted';
 const denied = 'denied';
-const account = { consent: granted, signedIn: true };
+const account = { consent: granted, signedIn: true, config: { identify: true } };
 const snapshot = b => b.requests.filter(r => r.route === 'snapshot' && !r.data.bootstrap && r.data.scope !== 'cart');
 const privateCalls = b => b.requests.filter(r => r.data.consent);
 
@@ -66,24 +66,6 @@ test('late tracker drains bounded queue after fast polling and uses latest bridg
   assert.equal(b.identities.length, 1);
 });
 
-test('psgdpr accepts only Hardal checkbox, CMP events revoke', async () => {
-  const b = browser({ signedIn: true });
-  await flush();
-  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_1', checked: true } });
-  assert.deepEqual(privateCalls(b), []);
-  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_19', checked: true } });
-  await flush();
-  assert.deepEqual(JSON.parse(JSON.stringify(b.identities)), [['7', { phone: 1234 }]]);
-  b.ps.emit('updateConsent', { analytics_storage: denied });
-  assert.equal(b.state.status, denied);
-  b.win.emit('cookieConsent', { detail: { accepted: true } });
-  await flush();
-  assert.equal(b.state.status, granted);
-  assert.equal(b.identities.length, 2);
-  b.ps.emit('updateConsent', { accepted: false });
-  assert.equal(b.state.status, denied);
-});
-
 test('late identify response cannot restore a revoked grant', async () => {
   const wait = deferred();
   const b = browser({ ...account, identify: state => wait.promise.then(() => { state.status = granted; }) });
@@ -95,35 +77,9 @@ test('late identify response cannot restore a revoked grant', async () => {
   assert.equal(b.state.status, denied);
 });
 
-test('out-of-order grants and denials converge to latest choice', async () => {
-  for (const choice of [granted, denied]) {
-    const wait = deferred();
-    let pause = false;
-    const b = browser({ signedIn: true, signal(value, state) {
-      if (pause) return wait.promise.then(() => { state.status = value; });
-      state.status = value;
-    } });
-    await flush();
-    if (choice === granted) {
-      b.consent(granted);
-      await flush();
-      b.identities.length = 0;
-    }
-    pause = true;
-    b.consent(choice === granted ? denied : granted);
-    pause = false;
-    b.consent(choice);
-    await flush();
-    wait.resolve();
-    await flush();
-    assert.equal(b.state.status, choice);
-    assert.equal(b.identities.length, choice === granted ? 1 : 0);
-  }
-});
-
 test('bfcache discards stale queued events and verifies consent before identity', async () => {
   let decision = granted;
-  const b = browser({ ...account, config: productPage, consent: () => decision, blocked: true });
+  const b = browser({ ...account, config: { ...productPage, identify: true }, consent: () => decision, blocked: true });
   await flush();
   b.hide(true);
   decision = denied;
@@ -482,7 +438,7 @@ test('latest snapshot reconciles both overlapping product changes once', async (
 
 test('unknown leaves Virgo untouched, including a returning grant', async () => {
   for (const consent of [undefined, 'unknown', true, 'accepted', () => { throw Error(); }]) {
-    const b = browser({ signedIn: true, consent, config: { page: 'order' }, cart: cart(1) });
+    const b = browser({ signedIn: true, consent, config: { identify: true, page: 'order' }, cart: cart(1) });
     await flush();
     assert.equal('data-consent' in b.scriptsLoaded[0].attrs, false);
     b.state.status = granted;
@@ -495,7 +451,7 @@ test('unknown leaves Virgo untouched, including a returning grant', async () => 
 
 test('only the literal granted string grants through hrd.consent', async () => {
   for (const value of [true, 'accept', 'allow', 'GRANTED', granted]) {
-    const b = browser({ signedIn: true });
+    const b = browser({ signedIn: true, config: { identify: true } });
     await flush();
     await b.win.hrd.consent(value);
     await flush();
@@ -634,7 +590,7 @@ test('late promotions are observed once per element after list updates and DOM i
 for (const name of ['login', 'sign_up']) {
   test(name + ' from bootstrap fires once anonymously and identifies only after grant', async () => {
     for (const consent of [undefined, denied]) {
-      const b = browser({ consent, respond: (_, data) => data.bootstrap &&
+      const b = browser({ consent, config: { identify: true }, respond: (_, data) => data.bootstrap &&
         { ok: true, token: 'session', signedIn: true, accountEvent: name } });
       await flush();
       assert.deepEqual(b.hits, [[name, { method: 'PrestaShop' }]]);

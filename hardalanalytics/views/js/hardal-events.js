@@ -223,8 +223,10 @@
         if (sendAccount(name)) bootstrap();
       });
     });
-    ps.on('cookieConsent', bridge.consent);
-    ps.on('updateConsent', bridge.consent);
+    if (typeof bridge.consentEvent === 'function') {
+      ps.on('cookieConsent', bridge.consentEvent);
+      ps.on('updateConsent', bridge.consentEvent);
+    }
   });
   var restoreCart = win.HardalCart(win, config, snapshot, send, ready, storage, impressions);
   var catalog = win.HardalCatalog(win, config, snapshot, send, ready, impressions);

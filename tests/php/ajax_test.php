@@ -56,9 +56,14 @@ check_eq([$bootstrap['currency'], $bootstrap['precision']], ['KWD', 3], 'private
 $module->context->currency->iso_code = 'EUR';
 $module->context->currency->precision = 2;
 check(!empty($bootstrap['token']), 'private token bootstrap');
+Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
 check_eq(hardalRequest($module, 'Identity', ['consent' => 'granted']), ['ok' => false], 'identity requires token');
 check_eq(hardalRequest($module, 'Snapshot', ['scope' => 'cart']), ['ok' => false], 'cart requires token');
 $_SERVER['HTTP_X_HARDAL_TOKEN'] = $bootstrap['token'];
+Configuration::updateValue('HARDALANALYTICS_IDENTIFY', 1);
+unset(Configuration::$store['HARDALANALYTICS_IDENTIFY_OPT_IN']);
+check_eq(hardalRequest($module, 'Identity', ['consent' => 'granted']), ['ok' => false], 'legacy identify cannot authorize identity');
+Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
 check_eq(hardalRequest($module, 'Identity', []), ['ok' => false], 'identity requires consent signal');
 check_eq(hardalRequest($module, 'Identity', ['consent' => 'granted'])['userId'], '7', 'identity uses session customer');
 $module->context->shop->id = 2;

@@ -224,7 +224,7 @@ trait HardalConfiguration
                         'label' => $this->l('Identify logged-in customers'),
                         'name' => self::KEY_IDENTIFY,
                         'is_bool' => true,
-                        'desc' => $this->l('When on, hrd.identify() runs only after the visitor grants consent. Default: on. Traits are loaded from an uncached request and are not written into the page.'),
+                        'desc' => $this->l('When on, hrd.identify() runs only after the visitor grants consent. Default: off. Traits are loaded from an uncached request and are not written into the page.'),
                         'values' => [
                             ['id' => 'identify_on', 'value' => 1, 'label' => $this->l('Yes')],
                             ['id' => 'identify_off', 'value' => 0, 'label' => $this->l('No')],

@@ -249,6 +249,7 @@
       "request": {
         "method": "POST",
         "url": "{{base}}/identity?ajax=1",
+        "description": "Enable Identify logged-in customers for this shop after installation or upgrade. Without opt-in, the response is {\"ok\": false} even with granted consent.",
         "header": [
           {
             "key": "X-Requested-With",

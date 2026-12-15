@@ -17,12 +17,18 @@ Version 1.0.0 sends events from the storefront browser on Classic and Hummingbir
 ## Setup
 
 1. Remove any existing Hardal theme snippet. In **Modules → Module Manager**, upload `hardalanalytics.zip` and install **Hardal Analytics**. For a fresh build, run `bash scripts/build-zip.sh` and use the ZIP in `dist/`.
-2. Open **Configure**. Copy the HTTPS tracking origin (such as `https://analytics.example.com`), tenant UUID and source UUID from Hardal Setup. Save your choices for automatic tracking, SPA tracking and customer identification. All three default to on.
+2. Open **Configure**. Copy the HTTPS tracking origin (such as `https://analytics.example.com`), tenant UUID and source UUID from Hardal Setup. Save your choices for automatic tracking, SPA tracking and customer identification. Automatic tracking and SPA tracking default to on. Customer identification defaults to off. After an update from an earlier version, identification stays off until you enable **Identify logged-in customers** for that shop.
 3. In multishop, configure each shop separately. Installation and removal apply across shops. Uninstall deletes the settings and purchase deduplication table.
 4. Connect your consent tool as described below. Clear storefront and asset caches. Exclude the [private endpoints](postman/prestashop.postman_collection.json) from shared caches.
 5. Visit a product and add it to the cart. Check for one `tracker.js` request in your browser’s Network panel and look for `view_item` and `add_to_cart` in **Hardal → Engagement → Events**.
 
 ## Consent
+
+PrestaShop GDPR (`psgdpr`) is the only officially supported consent integration in v1. Enable Hardal in `psgdpr` and render its `displayGDPRConsent` checkbox on a private form. Only Hardal’s own checkbox changes analytics consent.
+
+With no decision, consent stays `unknown` and anonymous events continue. The module omits `data-consent` and leaves the tracker’s earlier decision alone. Only the string `"granted"` grants consent in `hrd.consent()`.
+
+**Custom consent bridge (unsupported)**
 
 Your consent tool saves the decision. Before the module loads, set `window.hardalAnalyticsConsent` to `"granted"`, `"denied"` or a synchronous getter. Forward changes through the bridge. Adapt these example callbacks to your tool.
 
@@ -31,9 +37,9 @@ window.hardalAnalyticsConsent = () => cmp.getAnalyticsDecision()
 cmp.onAnalyticsChange(decision => window.HardalPrestashop?.consent(decision))
 ```
 
-With no decision, consent stays `unknown`. The module omits `data-consent` and leaves the tracker’s earlier decision alone. Only the string `"granted"` grants consent in `hrd.consent()`.
+The getter and `HardalPrestashop.consent()` also accept `{consent: "granted"}`. On shared event buses, neither a bare `"granted"` nor `{consent: "granted"}` grants consent.
 
-The bridge also listens for `cookieConsent` and `updateConsent` on window, document and the PrestaShop event bus. **A generic `{accepted: true}` grants analytics consent and `{accepted: false}` denies it.** An explicit `analytics_storage` or `analytics` choice takes priority. With psgdpr, enable Hardal and render its `displayGDPRConsent` checkbox on a private form. Only Hardal’s own checkbox changes analytics consent.
+The bridge also listens for `cookieConsent` and `updateConsent` on window, document and the PrestaShop event bus. A generic `{accepted: true}` leaves consent unchanged. `{accepted: false}` denies consent. An explicit `analytics_storage`, `analytics` or `statistics` choice takes priority.
 
 The module adds no cookies and writes no local storage. It stores only the account event name and timestamp in PrestaShop’s existing cookie. The private bootstrap request clears both fields and ignores events older than ten minutes. Uninstall leaves these transient fields alone. It uses session storage only after a grant. When identification is enabled, the module requests a signed-in customer’s ID and available contact and address details only after the tracker confirms the grant.
 
@@ -65,6 +71,7 @@ Purchases include `transaction_id` (order reference), `value`, `currency`, `tax`
 
 ## Known limitations
 
+- v1 officially supports only the PrestaShop GDPR module (`psgdpr`). Other consent tools are out of scope.
 - `refund` — Not sent by the module in v1. Send refunds through the Hardal API. Credit slips are created in the back office where no tracker runs.
 - Login and registration redirects rely on the first page completing the private bootstrap within ten minutes. Themes that stay on the same page must emit the success signal. Wishlist tracking still requires a same-page signal.
 - If two tabs load simultaneously right after login or registration, the `login` or `sign_up` event can be sent twice.

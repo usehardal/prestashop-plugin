@@ -41,7 +41,8 @@ class Hardalanalytics extends Module
     public const KEY_SOURCE = 'HARDALANALYTICS_SOURCE_ID';
     public const KEY_AUTO = 'HARDALANALYTICS_AUTO_TRACK';
     public const KEY_SPA = 'HARDALANALYTICS_SPA';
-    public const KEY_IDENTIFY = 'HARDALANALYTICS_IDENTIFY';
+    // Older installs enabled HARDALANALYTICS_IDENTIFY by default, so it cannot prove opt-in.
+    public const KEY_IDENTIFY = 'HARDALANALYTICS_IDENTIFY_OPT_IN';
     /** @var HardalSettingsValidator */
     private $validator;
 
@@ -149,7 +150,10 @@ class Hardalanalytics extends Module
             return false;
         }
         foreach (self::configurationKeys() as $key) {
-            $default = in_array($key, [self::KEY_AUTO, self::KEY_SPA, self::KEY_IDENTIFY], true) ? 1 : '';
+            $default = in_array($key, [self::KEY_AUTO, self::KEY_SPA], true) ? 1 : '';
+            if ($key === self::KEY_IDENTIFY) {
+                $default = 0;
+            }
             if (Configuration::get($key) === false && !Configuration::updateValue($key, $default)) {
                 return false;
             }
@@ -161,7 +165,7 @@ class Hardalanalytics extends Module
     private function uninstallHardal()
     {
         $deleted = Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'hardal_purchase`');
-        foreach (self::configurationKeys() as $key) {
+        foreach (array_merge(self::configurationKeys(), ['HARDALANALYTICS_IDENTIFY']) as $key) {
             if (!Configuration::deleteByName($key)) {
                 $deleted = false;
             }
@@ -401,7 +405,7 @@ class Hardalanalytics extends Module
             $base = rtrim($root, '/') . '/modules/' . $this->name . '/';
         }
 
-        return rtrim($base, '/') . '/views/js/hardal-' . $script . '.js?v=' . rawurlencode((string) $this->version);
+        return rtrim($base, '/') . '/views/js/hardal-' . $script . '.js?v=' . rawurlencode((string) $this->version) . '-2';
     }
 
     private function jsonForScript($value)

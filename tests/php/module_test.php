@@ -7,7 +7,7 @@ check($module->install() === true, 'install succeeds');
 check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent', 'actionAuthentication', 'actionCustomerAccountAdd'], 'install registers the storefront and GDPR hooks');
 check(Configuration::get(Hardalanalytics::KEY_AUTO) == 1, 'auto-track defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_SPA) == 1, 'spa defaults to on');
-check(Configuration::get(Hardalanalytics::KEY_IDENTIFY) == 1, 'identify defaults to on');
+check(Configuration::get(Hardalanalytics::KEY_IDENTIFY) === 0, 'identify defaults to off');
 check($module->hookDisplayHeader([]) === '', 'nothing is output before settings are saved');
 
 Tools::$submitted['submitHardalanalytics'] = true;
@@ -28,6 +28,7 @@ Tools::$values = [
 ];
 $saved = $module->getContent();
 check(strpos($saved, 'Settings saved.') !== false, 'valid settings save');
+check(Configuration::get('HARDALANALYTICS_IDENTIFY_OPT_IN') === 1, 'form saves the identify opt-in');
 check(Configuration::get(Hardalanalytics::KEY_DOMAIN) === 'https://analytics.example.com', 'the saved domain has no trailing slash');
 
 $previous = Configuration::get(Hardalanalytics::KEY_DOMAIN);
@@ -49,6 +50,7 @@ check(strpos($html, 'data-consent') === false, 'the module does not set data-con
 check($module->hookDisplayHeader([]) === '', 'the tracker is not printed twice in one request');
 
 $module = configuredModule();
+Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
 $customer = new Customer();
 $customer->id = 7;
 $customer->logged = true;
@@ -93,6 +95,7 @@ check($module->buildIdentity() === null, 'identify stays off when the switch is 
 Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
 
 $module = configuredModule();
+Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
 fillHatProduct();
 Tools::$values['id_product'] = 3;
 $module->context->controller->php_self = 'product';
@@ -190,6 +193,9 @@ $module->context->smarty = new HardalTestSmarty();
 Tools::$values['s'] = 'hat';
 $header = $module->hookDisplayHeader([]);
 check(trackerSettingsCount($header) === 1 && strpos($header, 'hardal-events.js') !== false, 'listing scripts stay in the header');
+foreach (['cart', 'consent', 'catalog', 'events'] as $script) {
+    check(strpos($header, 'hardal-' . $script . '.js?v=1.0.0-2"') !== false, $script . ' uses the shared asset revision');
+}
 check(configFromHtml($header) === null, 'listing config waits for product search');
 $module->context->smarty->vars['listing'] = [
     'label' => 'Search',
@@ -331,7 +337,9 @@ $module = resetHardalState();
 Db::getInstance()->sql = [];
 $module->install();
 Configuration::updateValue(Hardalanalytics::KEY_DOMAIN, 'https://analytics.example.com');
+Configuration::updateValue('HARDALANALYTICS_IDENTIFY', 1);
 check($module->uninstall() === true, 'uninstall succeeds');
+check(Configuration::get('HARDALANALYTICS_IDENTIFY') === false, 'uninstall removes legacy identify');
 foreach (Hardalanalytics::configurationKeys() as $key) {
     check(!array_key_exists($key, Configuration::$store), 'uninstall removes ' . $key);
 }
@@ -352,6 +360,12 @@ check(!$config['identify'] && !$config['identityUrl'], 'disabled identity surviv
 $module = configuredModule();
 $module->context->customer->id = 7;
 $module->context->customer->logged = true;
+Configuration::updateValue('HARDALANALYTICS_IDENTIFY', 1);
+unset(Configuration::$store['HARDALANALYTICS_IDENTIFY_OPT_IN']);
+$config = configFromHtml($module->hookDisplayHeader([]));
+check(!$config['identify'] && !$config['identityUrl'], 'unset identify disables the storefront');
+check($module->buildIdentity() === null, 'unset identify disables customer lookup');
+Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
 $module->context->cart->id_address_delivery = 4;
 Address::$fixtures[4] = ['id_customer' => 9, 'city' => 'Private'];
 check(!isset($module->buildIdentity()['traits']['city']), 'foreign address is excluded');
