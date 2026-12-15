@@ -62,6 +62,7 @@ The module adds no cookies and writes no local storage. It stores only the accou
 | `add_payment_info` | Payment selection or confirmation |
 | `purchase` | Order confirmation, excluding error or canceled orders |
 | `refund` | Not sent by the module in v1. Send refunds through the Hardal API. |
+| `generate_lead` | After the native PrestaShop contact form confirms a successful submission. Sends a random `lead_id` and `lead_source` set to `PrestaShop contact form`. |
 | `login` | First page after the login redirect or the theme’s same-page success signal `prestashop.emit('login')` |
 | `sign_up` | First page after the registration redirect or the theme’s same-page success signal `prestashop.emit('sign_up')` |
 

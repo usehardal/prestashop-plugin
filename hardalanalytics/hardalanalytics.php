@@ -55,7 +55,7 @@ class Hardalanalytics extends Module
     private const LISTING_PAGES = ['category', 'search', 'manufacturer', 'supplier', 'new-products', 'best-sales', 'prices-drop'];
 
     /** @var array|null */
-    private $pendingListingSettings = null;
+    private $pendingSettings = null;
 
     public function __construct()
     {
@@ -197,10 +197,10 @@ class Hardalanalytics extends Module
         }
 
         $this->headerSent = true;
-        // Product search runs after displayHeader. Emit the single config once its rows exist.
+        // Product search and contactform submission processing run after displayHeader.
         $config = '';
-        if (in_array($this->pageName(), self::LISTING_PAGES, true)) {
-            $this->pendingListingSettings = $ready['settings'];
+        if ($this->contactSubmission() || in_array($this->pageName(), self::LISTING_PAGES, true)) {
+            $this->pendingSettings = $ready['settings'];
         } else {
             $config = $this->renderConfig($ready['settings']);
         }
@@ -215,12 +215,12 @@ class Hardalanalytics extends Module
 
     public function hookDisplayBeforeBodyClosingTag($params)
     {
-        if ($this->pendingListingSettings === null || !$this->shouldOutput()) {
+        if ($this->pendingSettings === null || !$this->shouldOutput()) {
             return '';
         }
 
-        $settings = $this->pendingListingSettings;
-        $this->pendingListingSettings = null;
+        $settings = $this->pendingSettings;
+        $this->pendingSettings = null;
 
         return $this->renderConfig($settings);
     }
@@ -418,6 +418,11 @@ class Hardalanalytics extends Module
         return $json === false ? '' : $json;
     }
 
+    private function contactSubmission()
+    {
+        return $this->pageName() === 'contact' && isset($_POST['submitMessage']);
+    }
+
     private function pageConfig(array $settings)
     {
         $page = $this->pageName();
@@ -443,6 +448,9 @@ class Hardalanalytics extends Module
             'moduleId' => (int) ($this->id ?? 0),
             'scope' => $this->trackingScope(),
             'page' => $page,
+            'contactSent' => $this->contactSubmission()
+                && empty($this->context->controller->errors)
+                && !empty($this->context->controller->success),
             'productId' => $page === 'product' ? (int) Tools::getValue('id_product') : 0,
             'attribute' => $page === 'product' ? (int) Tools::getValue('id_product_attribute') : 0,
             'snapshotUrl' => $this->snapshotUrl(),

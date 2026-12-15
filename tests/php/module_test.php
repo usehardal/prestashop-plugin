@@ -186,6 +186,30 @@ $snapshot = storefrontSnapshot($module, $checkout, 'begin_checkout');
 check_eq($snapshot['coupon'], 'WELCOME10', 'begin_checkout includes the cart rule code');
 check_eq($snapshot['value'], 10.0, 'begin_checkout value excludes shipping and tax');
 
+$savedPost = $_POST;
+$_POST = [];
+$module = configuredModule();
+$module->context->controller->php_self = 'contact';
+check_eq(configFromHtml($module->hookDisplayHeader([]))['contactSent'], false, 'plain contact page has no lead');
+
+$_POST = ['submitMessage' => '', 'from' => 'private@example.test', 'message' => 'private inquiry'];
+foreach ([
+    [[], [], false],
+    [['Invalid'], [], false],
+    [['Failed'], ['Other success'], false],
+    [[], ['Sent'], true],
+] as list($errors, $success, $sent)) {
+    $module = configuredModule();
+    $controller = $module->context->controller = (object) ['php_self' => 'contact'];
+    check(configFromHtml($module->hookDisplayHeader([])) === null, 'contact POST waits for the widget');
+    $controller->errors = $errors;
+    $controller->success = $success;
+    $footer = $module->hookDisplayBeforeBodyClosingTag([]);
+    check_eq(configFromHtml($footer)['contactSent'], $sent, 'only confirmed contact submissions produce a lead');
+    check(strpos($footer, 'private') === false, 'contact details stay out of the config');
+}
+$_POST = $savedPost;
+
 $module = configuredModule();
 fillHatProduct();
 $module->context->controller->php_self = 'search';

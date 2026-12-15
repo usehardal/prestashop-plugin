@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const { browser, cart, product, payload, element, flush, deferred } = require('./browser.cjs');
 require('./checkout.test.cjs');
 require('./consent.test.cjs');
+require('./lead.test.cjs');
 const productPage = { page: 'product', productId: 3 };
 const listing = { page: 'search', list: { item_list_id: 'search', item_list_name: 'Results', products: ['3-7'] } };
 const confirmation = { config: { page: 'order-confirmation' }, path: '?key=private&id_cart=13&secure_key=abc&token=z&id_customer=7&lang=en' };

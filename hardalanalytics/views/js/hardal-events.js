@@ -169,6 +169,13 @@
     return true;
   }
 
+  function sendLead() {
+    send('generate_lead', {
+      lead_id: 'lead-' + Date.now() + '-' + Math.random().toString(36).slice(2),
+      lead_source: 'PrestaShop contact form'
+    });
+  }
+
   function bootstrap() {
     return request(config.snapshotUrl, { bootstrap: 1, scope_id: config.scope })
       .catch(function () { return {}; });
@@ -206,6 +213,7 @@
     bridge.insert(tag);
     sendAccount(user.accountEvent);
   });
+  if (impressions && config.contactSent) sendLead();
   var pending = take('purchase');
   if (cartId && key && win.crypto && win.crypto.subtle) {
     var bytes = new TextEncoder().encode(config.scope + ':' + cartId + ':' + key);
