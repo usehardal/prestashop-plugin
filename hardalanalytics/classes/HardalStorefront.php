@@ -17,12 +17,21 @@ trait HardalStorefront
         return $this->sensitiveQuery($referrer) || $this->sensitiveQuery($_SERVER['QUERY_STRING'] ?? '', $confirmation);
     }
 
-    private function sensitiveQuery($query, $confirmation = false)
+    private function sensitiveQuery($query, $confirmation = false, $receiptLink = false)
     {
         foreach (explode('&', (string) $query) as $pair) {
-            $name = urldecode(explode('=', $pair, 2)[0]);
+            $parts = explode('=', $pair, 2);
+            $name = urldecode($parts[0]);
             if ($confirmation && in_array($name, ['key', 'secure_key', 'id_cart'], true)) {
-                continue;
+                if (!$receiptLink) {
+                    continue;
+                }
+                // Classic can repeat the receipt parameters in navigation links.
+                $current = $name === 'id_cart' ? ($_GET['id_cart'] ?? null)
+                    : ($_GET['key'] ?? $_GET['secure_key'] ?? null);
+                if (is_string($current) && $current !== '' && urldecode($parts[1] ?? '') === $current) {
+                    continue;
+                }
             }
             if (preg_match('/(?:key|token)$|^(?:id_cart|id_customer|email|password|passwd|reset_token.*|token_.+)$/i', $name)) {
                 return true;
@@ -46,11 +55,13 @@ trait HardalStorefront
         }
         preg_match_all('~<(?:a|area)\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))~i',
             $params['html'], $links, PREG_SET_ORDER);
+        $confirmation = $this->pageName() === 'order-confirmation';
         foreach ($links as $link) {
             $url = html_entity_decode(end($link), ENT_QUOTES, 'UTF-8');
             $parts = parse_url($url);
             $fragment = explode('?', $parts['fragment'] ?? '');
-            if (isset($parts['user']) || $this->sensitiveQuery($parts['query'] ?? '') || $this->sensitiveQuery(end($fragment))) {
+            if (isset($parts['user']) || $this->sensitiveQuery($parts['query'] ?? '', $confirmation, true)
+                || $this->sensitiveQuery(end($fragment))) {
                 $settings['auto_track'] = false;
                 $params['html'] = str_replace($tag, $this->scriptTag->renderIfReady($settings), $params['html']);
                 return;

@@ -393,7 +393,7 @@ check($module->version === '1.0.0' && strpos(file_get_contents($root . 'config.x
 check(!glob($root . 'upgrade/*.php'), 'fresh install only');
 check_eq(array_slice(Shop::$contexts, -4), [[4, null], [1, 1], [4, null], [1, 1]], 'install and uninstall restore shop context');
 $sql = Db::getInstance()->sql;
-check_eq(substr_count(implode("\n", $sql), 'CREATE TABLE'), 2, 'purchase and account storage installed');
+check_eq(substr_count(implode("\n", $sql), 'CREATE TABLE'), 1, 'only purchase deduplication needs a module table');
 check(strpos(implode("\n", $sql), 'CREATE TABLE IF NOT EXISTS `ps_hardal_purchase`') !== false, 'purchase table created');
 check_eq(array_slice($sql, -2), ['DROP TABLE IF EXISTS `ps_hardal_purchase`', 'DROP TABLE IF EXISTS `ps_hardal_account`'], 'both tables removed');
 

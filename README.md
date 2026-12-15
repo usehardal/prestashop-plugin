@@ -18,8 +18,8 @@ Version 1.0.0 sends events from the storefront browser on Classic and Hummingbir
 
 1. Download the release ZIP. Remove existing Hardal snippets from the active theme and tag manager first. A second installation can duplicate events even when the browser caches the script. In **Modules → Module Manager**, upload `hardalanalytics.zip` and install **Hardal Analytics**.
 2. Open **Configure**. Copy the **HTTPS tracking origin** (such as `https://analytics.example.com`), tenant UUID and source UUID from Hardal Setup. Save your choices for automatic tracking, SPA tracking and customer identification. Automatic tracking and SPA tracking default to on. Customer identification defaults to off. Enable **Identify logged-in customers** separately for each shop that needs it.
-3. In multishop, configure each shop separately. Installation and removal apply across shops. Use a fresh install for this build. Copying files over a previous development build leaves old controllers behind and misses new hooks and the account table. Uninstall deletes settings, pending account events and purchase deduplication records.
-4. Connect your consent tool as described below. Clear storefront and asset caches. Exclude storefront HTML from shared caches, including CDN and theme caches. It contains customer-specific data and is served with `Cache-Control: private, no-store`.
+3. In multishop, configure each shop separately. Installation and removal apply across shops. Use a fresh install for this build. Copying files over a previous development build leaves old controllers behind and misses new hooks. Uninstall deletes settings and purchase deduplication records.
+4. Connect your consent tool as described below. Clear storefront and asset caches. Exclude storefront HTML from shared caches, including reverse proxies, CDNs and full-page caching modules. Always bypass these caches for logged-in pages. The first page after login or sign-up can contain customer data for identification. Storefront HTML is served with `Cache-Control: private, no-store`.
 5. Visit a product and add it to the cart. Check for one `tracker.js` request in your browser’s Network panel and look for `view_item` and `add_to_cart` in **Hardal → Engagement → Events**.
 
 ## Consent
@@ -70,14 +70,14 @@ When identification is enabled, the private HTML for the account event includes 
 | `search` | Search results with a nonempty, filtered search term |
 | `add_to_cart` | Confirmed quantity increase |
 | `remove_from_cart` | Confirmed quantity decrease or removal |
-| `add_to_wishlist` | The theme confirms an item in the rendered product or list data by emitting `addedToWishlist` or `addToWishlist` with `idProduct` and optional `idProductAttribute` |
+| `add_to_wishlist` | blockwishlist reports a successful save through its native `WishlistEventBus`, or the theme confirms an item in the rendered product or list data by emitting `addedToWishlist` or `addToWishlist` with `idProduct` and optional `idProductAttribute` |
 | `view_cart` | Cart page |
 | `begin_checkout` | Checkout starts |
 | `add_shipping_info` | Delivery update or submission |
 | `add_payment_info` | Payment selection or confirmation |
 | `purchase` | Order confirmation, excluding error or canceled orders |
 | `refund` | Not sent by the module in v1. Send refunds through the Hardal API. |
-| `generate_lead` | After the native PrestaShop contact form confirms a successful submission. Sends only `lead_source` set to `PrestaShop contact form`. |
+| `generate_lead` | After the native PrestaShop contact form confirms a successful submission. Sends only `lead_source` set to `PrestaShop contact form`. The form exposes no `lead_id`. The module does not listen for `hardal_analytics_lead`. |
 | `login` | First storefront render after `actionAuthentication` |
 | `sign_up` | First storefront render after `actionCustomerAccountAdd` for a non-guest account |
 
@@ -89,10 +89,10 @@ Purchases include `transaction_id` (order reference), `value`, `currency`, `tax`
 
 - v1 officially supports only the PrestaShop GDPR module (`psgdpr`). Other consent tools are out of scope.
 - `refund` — Not sent by the module in v1. Send refunds through the Hardal API. Credit slips are created in the back office where no tracker runs.
-- Login and registration use one server-side event per PrestaShop customer session and shop. The next eligible page consumes it within ten minutes. Same-page logins need a subsequent render. Registration takes precedence if both hooks run.
+- Login and registration require PrestaShop’s PHP session and the theme’s `displayBeforeBodyClosingTag` hook. The next eligible render consumes the event for that shop and customer session within ten minutes. Registration takes precedence if both hooks run.
 - Theme updates must pass through the native PrestaShop response data. A heart icon change alone does not confirm a wishlist addition. Checkout choices are deduplicated within the current page only.
 - Items retain PrestaShop’s discounted unit prices. Cart rules and rounding differences can make the item sum differ from `value`. Rapid changes, split gift lines and overlapping delivery or payment updates can be missed or use stale totals.
-- An email entered as a search term can reach the automatic `page_view` URL even when the module skips `search`. Password pages and recognized sensitive request parameters are excluded. The confirmation URL stays intact for reloads. Its order key can appear in the tracker’s automatic `page_view`. Hardal sends no extra confirmation page view. Automatic tracking stays off on pages with credential-bearing links in the rendered HTML. The server cannot inspect the current URL fragment or links added later by JavaScript.
+- An email entered as a search term can reach the automatic `page_view` URL even when the module skips `search`. Password pages and recognized sensitive request parameters are excluded. The confirmation URL stays intact for reloads. Its order key can appear in the tracker’s automatic `page_view`. Hardal sends no extra confirmation page view. Automatic tracking stays off on pages with credential-bearing links in the rendered HTML, except for links repeating the current receipt’s cart ID or order key on confirmation. The server cannot inspect the current URL fragment or links added later by JavaScript.
 - An early same-tab product click can be lost before the list or tracker is ready. The standard tracker has no pre-load command queue. The module neither buffers clicks nor transfers them to another page.
 - Delivery is best effort. Navigation, blockers or network failures can lose events, including purchases already marked as served. Reloading does not retry those purchases.
 - Purge storefront and asset caches after changing the tenant, source or HTTPS tracking origin.

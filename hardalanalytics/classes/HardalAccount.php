@@ -6,6 +6,8 @@ if (!defined('_PS_VERSION_')) {
 
 trait HardalAccount
 {
+    private $pendingAccount;
+
     public function hookActionAuthentication($params)
     {
         $this->rememberAccount(false);
@@ -39,30 +41,55 @@ trait HardalAccount
             if (!$this->shouldOutput() || !($scope = $this->accountScope())) {
                 return;
             }
-            $db = Db::getInstance();
-            $db->delete('hardal_account', 'expires < ' . time());
-            // Registration wins if both hooks run for the same customer session.
-            $db->insert('hardal_account', $scope + [
-                'registration' => (int) $registration,
+            $previous = $this->pendingAccount ?? $_SESSION['hardalanalytics_account'][$scope['id_shop']] ?? null;
+            if (!$registration && $previous && $previous['scope'] === $scope
+                && $previous['registration'] && $previous['expires'] >= time()) {
+                return;
+            }
+            $this->pendingAccount = [
+                'scope' => $scope,
+                'registration' => $registration,
                 'expires' => time() + self::ACCOUNT_EVENT_TTL,
-            ], false, true, $registration ? Db::REPLACE : Db::INSERT_IGNORE);
+            ];
+            // PrestaShop can open its notification session only after this hook, during redirect or display.
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                $this->saveAccountEvent();
+            } else {
+                register_shutdown_function(function () {
+                    $this->saveAccountEvent();
+                });
+            }
         } catch (Throwable $error) {
             // Analytics must never interrupt authentication.
         }
     }
 
+    private function saveAccountEvent()
+    {
+        if ($this->pendingAccount && session_status() === PHP_SESSION_ACTIVE) {
+            $shop = $this->pendingAccount['scope']['id_shop'];
+            $_SESSION['hardalanalytics_account'][$shop] = $this->pendingAccount;
+            $this->pendingAccount = null;
+        }
+    }
+
     private function consumeAccountEvent()
     {
+        if (session_status() !== PHP_SESSION_ACTIVE) {
+            return null;
+        }
+        $this->saveAccountEvent();
         $scope = $this->accountScope();
         if (!$scope) {
             return null;
         }
-        $where = 'id_shop = ' . $scope['id_shop'] . ' AND id_customer = ' . $scope['id_customer']
-            . ' AND id_session = ' . $scope['id_session'] . ' AND expires >= ' . time();
-        $db = Db::getInstance();
-        $row = $db->getRow('SELECT registration FROM `' . _DB_PREFIX_ . 'hardal_account` WHERE ' . $where, false);
-        // Only the request that removes the row can render the event.
-        if (!$row || !$db->delete('hardal_account', $where) || !$db->Affected_Rows()) {
+        $shop = $scope['id_shop'];
+        $row = $_SESSION['hardalanalytics_account'][$shop] ?? null;
+        if (!$row || $row['scope'] !== $scope) {
+            return null;
+        }
+        unset($_SESSION['hardalanalytics_account'][$shop]);
+        if ($row['expires'] < time()) {
             return null;
         }
 

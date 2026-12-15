@@ -10,11 +10,7 @@ trait HardalRecords
     {
         $db = Db::getInstance();
         return $db->execute('CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'hardal_purchase` (
-            transaction_hash CHAR(64) PRIMARY KEY) ENGINE=InnoDB')
-            && $db->execute('CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'hardal_account` (
-                id_shop INT UNSIGNED NOT NULL, id_customer INT UNSIGNED NOT NULL,
-                id_session INT UNSIGNED NOT NULL, registration TINYINT NOT NULL, expires INT UNSIGNED NOT NULL,
-                PRIMARY KEY (id_shop, id_customer, id_session), INDEX (expires)) ENGINE=InnoDB');
+            transaction_hash CHAR(64) PRIMARY KEY) ENGINE=InnoDB');
     }
 
     public function servePurchase($cartId, $key)

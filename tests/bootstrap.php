@@ -414,6 +414,7 @@ class Customer
     public $firstname = '';
     public $lastname = '';
     public $logged = false;
+    public $is_guest = false;
 
     public function isLogged()
     {
@@ -602,6 +603,7 @@ require_once dirname(__DIR__) . '/hardalanalytics/hardalanalytics.php';
 function resetHardalState()
 {
     $_COOKIE = [];
+    $_SESSION = [];
     Db::getInstance()->rows = [];
     Configuration::$store = [];
     Tools::$values = [];

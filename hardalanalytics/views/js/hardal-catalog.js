@@ -125,6 +125,26 @@ window.HardalCatalog = (function () {
         Promise.resolve().then(function () { lastQuick = null; });
         select(found);
       });
+      var boundBus;
+      function bindWishlist() {
+        var bus = win.WishlistEventBus;
+        if (!bus || bus === boundBus || typeof bus.$on !== 'function') return;
+        boundBus = bus;
+        // blockwishlist emits addedToWishlist even on failure, immediately after showToast.
+        var saved = false;
+        bus.$on('showToast', function (event) {
+          saved = !!(event && event.detail && event.detail.type === 'success');
+          Promise.resolve().then(function () { saved = false; });
+        });
+        bus.$on('addedToWishlist', function (event) {
+          if (!saved) return;
+          saved = false;
+          var detail = event && event.detail;
+          if (detail) wishlist({ idProduct: detail.productId, idProductAttribute: detail.productAttributeId });
+        });
+      }
+      ps.on('wishlistEventBusInit', bindWishlist);
+      bindWishlist();
       ps.on('addToWishlist', wishlist);
       ps.on('addedToWishlist', wishlist);
     });

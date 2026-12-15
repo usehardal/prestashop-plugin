@@ -204,9 +204,10 @@ class Hardalanalytics extends Module
             header('Cache-Control: private, no-store');
         }
         $this->headerSent = true;
-        // Product search and contactform submission processing run after displayHeader.
+        // Login builds a header before redirecting. Only a rendered body can consume the session event.
         $config = '';
-        if ($this->contactSubmission() || in_array($this->pageName(), self::LISTING_PAGES, true)) {
+        if (!empty($this->context->cookie->session_id) || $this->contactSubmission()
+            || in_array($this->pageName(), self::LISTING_PAGES, true)) {
             $this->pendingConfig = true;
         } else {
             $config = $this->renderConfig();

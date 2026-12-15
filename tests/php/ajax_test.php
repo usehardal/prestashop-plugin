@@ -1,5 +1,10 @@
 <?php
 
+function renderedConfig($module)
+{
+    return configFromHtml($module->hookDisplayHeader([]) . $module->hookDisplayBeforeBodyClosingTag([]));
+}
+
 $module = configuredModule();
 $cookie = $module->context->cookie;
 $cookie->session_id = 12;
@@ -7,51 +12,52 @@ $customer = $module->context->customer;
 $customer->id = 7;
 $customer->logged = true;
 Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
+$customer->is_guest = true;
+$module->hookActionAuthentication(['customer' => $customer]);
+$customer->is_guest = false;
 $module->hookActionCustomerAccountAdd(['newCustomer' => (object) ['is_guest' => true]]);
 $module->hookActionCustomerAccountAdd([]);
 $db = Db::getInstance();
-check_eq($db->rows, [], 'guest checkout and missing customer leave no event');
+check_eq(renderedConfig(new Hardalanalytics())['accountEvent'], null, 'guest checkout and missing customer leave no event');
 $module->hookActionAuthentication([]);
 $module->hookActionCustomerAccountAdd(['newCustomer' => $customer]);
 $module->hookActionAuthentication([]);
 foreach (['id' => $customer, 'session_id' => $cookie] as $field => $object) {
     ++$object->$field;
-    check_eq(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['accountEvent'], null, 'account scoped to ' . $field);
+    check_eq(renderedConfig(new Hardalanalytics())['accountEvent'], null, 'account scoped to ' . $field);
     --$object->$field;
 }
 $module->context->controller->ajax = true;
 check_eq($module->hookDisplayHeader([]), '', 'AJAX cannot consume account event');
 $module->context->controller->ajax = false;
 $module->context->shop->id = 2;
-check_eq(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['accountEvent'], null, 'account scoped to shop');
+check_eq(renderedConfig(new Hardalanalytics())['accountEvent'], null, 'account scoped to shop');
 $module->context->shop->id = 1;
-$config = configFromHtml($module->hookDisplayHeader([]));
+$config = renderedConfig($module);
 check_eq($config['accountEvent'], 'sign_up', 'registration wins in either hook order');
 check_eq($config['identity']['userId'], '7', 'enabled account event has identity');
-check_eq($db->rows, [], 'event consumed once');
-check_eq(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['identity'], null, 'no repeat identity');
+check_eq($db->rows, [], 'no account storage in module tables');
+check_eq(renderedConfig(new Hardalanalytics())['identity'], null, 'no repeat identity');
 Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 0);
 $module->hookActionAuthentication([]);
-$config = configFromHtml((new Hardalanalytics())->hookDisplayHeader([]));
+$config = renderedConfig(new Hardalanalytics());
 check_eq([$config['accountEvent'], $config['identity']], ['login', null], 'login without opt-in');
 $module->hookActionAuthentication([]);
-foreach (array_keys($db->rows) as $id) {
-    $db->rows[$id]['expires'] = time() - 1;
-}
-check_eq(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['accountEvent'], null, 'expired event ignored');
+$_SESSION['hardalanalytics_account'][1]['expires'] = time() - 1;
+check_eq(renderedConfig(new Hardalanalytics())['accountEvent'], null, 'expired event ignored');
 check_eq($cookie->writes, 0, 'account hooks never write cookies');
 
 $db->grant = true;
-check(!configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['savedGrant'], 'no cross-shop consent');
+check(!renderedConfig(new Hardalanalytics())['savedGrant'], 'no cross-shop consent');
 Shop::$multishop = false;
-check(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['savedGrant'], 'saved customer grant');
+check(renderedConfig(new Hardalanalytics())['savedGrant'], 'saved customer grant');
 check(strpos(end($db->sql), 'request_type = 1 AND id_module = 19 AND id_customer = 7 AND id_guest = 0') !== false, 'customer and module filtered');
 $customer->logged = false;
 $cookie->id_guest = 23;
-check(configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['savedGrant'], 'saved guest grant');
+check(renderedConfig(new Hardalanalytics())['savedGrant'], 'saved guest grant');
 check(strpos(end($db->sql), 'id_customer = 0 AND id_guest = 23') !== false, 'guest filtered');
 $db->grant = false;
-check(!configFromHtml((new Hardalanalytics())->hookDisplayHeader([]))['savedGrant'], 'missing record leaves consent unknown');
+check(!renderedConfig(new Hardalanalytics())['savedGrant'], 'missing record leaves consent unknown');
 Shop::$multishop = true;
 
 $module = configuredModule();

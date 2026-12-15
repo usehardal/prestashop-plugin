@@ -181,3 +181,30 @@ test('README directs refunds to the Hardal API in both sections', () => {
   assert.ok(readme.includes('| `refund` | ' + wording + ' |'));
   assert.ok(readme.split('## Known limitations')[1].includes(wording));
 });
+
+test('blockwishlist requires a successful save on its own bus, before or after initialization', async () => {
+  for (const early of [true, false]) {
+    const handlers = {};
+    const bus = { $on(name, callback) { (handlers[name] ||= []).push(callback); } };
+    const emit = (name, detail) => (handlers[name] || []).forEach(fn => fn({ detail }));
+    const b = browser({ config: productPage, beforeEvents(win) {
+      if (early) win.WishlistEventBus = bus;
+    } });
+    b.win.WishlistEventBus = bus;
+    b.ps.emit('wishlistEventBusInit');
+    b.ps.emit('wishlistEventBusInit');
+    const detail = { productId: 3, productAttributeId: '7', listId: 1 };
+    emit('showToast', { type: 'error' });
+    emit('addedToWishlist', detail);
+    emit('showToast', { type: 'success' });
+    await flush();
+    emit('addedToWishlist', detail);
+    assert.deepEqual(b.names(), ['view_item']);
+    emit('showToast', { type: 'success' });
+    emit('addedToWishlist', detail);
+    assert.deepEqual(b.hits[1], ['add_to_wishlist', payload]);
+    b.ps.emit('addedToWishlist', { idProduct: 3, idProductAttribute: 7 });
+    assert.equal(b.hits.length, 2);
+    assert.equal(handlers.addedToWishlist.length, 1);
+  }
+});

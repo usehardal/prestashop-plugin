@@ -1,5 +1,6 @@
 <?php
 
+session_start(['use_cookies' => 0]);
 require __DIR__ . '/bootstrap.php';
 require __DIR__ . '/php/settings_test.php';
 require __DIR__ . '/php/script_tag_test.php';
@@ -12,6 +13,11 @@ if (isset($argv[1])) {
 require __DIR__ . '/php/ajax_test.php';
 require __DIR__ . '/php/round_one_test.php';
 require __DIR__ . '/php/round_two_test.php';
+require __DIR__ . '/php/round_three_test.php';
+
+$login = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/php/login_redirect_test.php');
+passthru($login, $loginStatus);
+check_eq($loginStatus, 0, 'redirect opens the platform session after login');
 
 $backoffice = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/php/backoffice_constant_test.php');
 passthru($backoffice, $backofficeStatus);
