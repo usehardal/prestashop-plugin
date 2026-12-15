@@ -1,0 +1,51 @@
+name: validate
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Branch name
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-branch.mjs
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          coverage: none
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install zip
+        run: sudo apt-get update && sudo apt-get install -y zip
+
+      - name: Verify the module
+        run: bash scripts/verify.sh
+
+  php-compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['7.2', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+      - name: Check supported PHP versions
+        run: |
+          find hardalanalytics tests -name '*.php' -print0 | xargs -0 -n1 php -l
+          php tests/run.php

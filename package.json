@@ -1,0 +1,12 @@
+{
+  "name": "hardal-prestashop",
+  "private": true,
+  "description": "Hardal Analytics module for PrestaShop 8 and 9.",
+  "scripts": {
+    "test:php": "php tests/run.php",
+    "test:js": "node tests/js/events.test.js",
+    "test": "php tests/run.php && node tests/js/events.test.js",
+    "build": "bash scripts/build-zip.sh",
+    "verify": "bash scripts/verify.sh"
+  }
+}
