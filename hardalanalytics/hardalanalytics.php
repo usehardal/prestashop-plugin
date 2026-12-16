@@ -430,7 +430,7 @@ class Hardalanalytics extends Module
         $config = [
             'moduleId' => (int) $this->id,
             'savedGrant' => $this->tagConsent === 'granted',
-            'withdrawUrl' => $this->context->link->getModuleLink($this->name, 'withdraw', [], true),
+            'withdrawUrl' => $this->context->link->getModuleLink($this->name, 'withdraw', ['ajax' => 1], true),
             'accountEvent' => $account,
             'identity' => $account ? $this->buildIdentity() : null,
             'page' => $page,

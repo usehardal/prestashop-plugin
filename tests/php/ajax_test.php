@@ -65,7 +65,7 @@ $cookie->hardalanalytics_denied = "x' OR 1=1";
 renderedConfig(new Hardalanalytics());
 check(strpos(end($db->sql), 'OR 1=1') === false, 'a malformed withdrawal value never reaches SQL');
 unset($cookie->hardalanalytics_denied);
-check_eq(renderedConfig(new Hardalanalytics())['withdrawUrl'], 'https://shop.example/module/hardalanalytics/withdraw', 'withdraw URL in page data');
+check_eq(renderedConfig(new Hardalanalytics())['withdrawUrl'], 'https://shop.example/module/hardalanalytics/withdraw?ajax=1', 'withdraw URL asks PrestaShop for the ajax response');
 $db->grant = false;
 check(!renderedConfig(new Hardalanalytics())['savedGrant'], 'missing record leaves consent unknown');
 check(strpos((new Hardalanalytics())->hookDisplayHeader([]), 'data-consent') === false, 'no stored grant leaves the tag without consent');

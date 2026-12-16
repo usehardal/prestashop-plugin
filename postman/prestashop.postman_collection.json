@@ -11,7 +11,7 @@
         "method": "POST",
         "header": [],
         "url": {
-          "raw": "{{shopUrl}}/module/hardalanalytics/withdraw",
+          "raw": "{{shopUrl}}/module/hardalanalytics/withdraw?ajax=1",
           "host": [
             "{{shopUrl}}"
           ],
@@ -19,9 +19,15 @@
             "module",
             "hardalanalytics",
             "withdraw"
+          ],
+          "query": [
+            {
+              "key": "ajax",
+              "value": "1"
+            }
           ]
         },
-        "description": "Sent with navigator.sendBeacon when a visitor unticks the psgdpr consent box. Stores the withdrawal time in PrestaShop's own visitor cookie, so a psgdpr grant logged before it no longer counts. Returns 204 with no body. Any other method changes nothing."
+        "description": "Sent with navigator.sendBeacon when a visitor unticks the psgdpr consent box. Stores the withdrawal time in PrestaShop's own visitor cookie, so a psgdpr grant logged before it no longer counts. `ajax=1` makes PrestaShop run the ajax response; without it the request fails. Returns 204 with no body. Any other method changes nothing."
       },
       "event": [
         {

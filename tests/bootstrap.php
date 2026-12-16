@@ -252,7 +252,7 @@ class Link
 
     public function getModuleLink($module, $controller, $params = [], $ssl = null)
     {
-        return 'https://shop.example/module/' . $module . '/' . $controller;
+        return 'https://shop.example/module/' . $module . '/' . $controller . ($params ? '?' . http_build_query($params) : '');
     }
 }
 
