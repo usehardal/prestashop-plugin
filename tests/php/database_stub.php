@@ -5,6 +5,14 @@ define('_DB_PREFIX_', 'ps_');
 class Db
 {
     private static $instance;
+    public $grant = false;
+
+    public function getValue($sql, $cache)
+    {
+        $this->sql[] = $sql;
+        return $this->grant;
+    }
+
     public const INSERT_IGNORE = 2;
     public $rows = [];
     public $sql = [];
@@ -61,6 +69,7 @@ class Shop
     public const CONTEXT_ALL = 4;
     public const CONTEXT_GROUP = 2;
     public const CONTEXT_SHOP = 1;
+    public static $multishop = true;
     public static $contexts = [];
     public static $scope = self::CONTEXT_SHOP;
 
@@ -71,7 +80,7 @@ class Shop
 
     public static function isFeatureActive()
     {
-        return true;
+        return self::$multishop;
     }
 
     public static function getContext()

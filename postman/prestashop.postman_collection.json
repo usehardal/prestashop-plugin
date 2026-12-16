@@ -1,54 +1,33 @@
 {
   "info": {
     "name": "Hardal PrestaShop storefront",
-    "description": "Use a local HTTPS shop and test orders. Set scope from the public module config. Bootstrap first and reuse the storefront session. Bootstrap consumes a pending account marker and returns optional accountEvent (login or sign_up) once within ten minutes. Serving a purchase consumes its deduplication record. Use the proof from a local test confirmation.",
+    "description": "The module's only front controller records a consent withdrawal. Storefront data is rendered by PrestaShop.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
-  "variable": [
-    {
-      "key": "base",
-      "value": "https://localhost/module/hardalanalytics"
-    },
-    {
-      "key": "scope",
-      "value": ""
-    },
-    {
-      "key": "cart",
-      "value": ""
-    },
-    {
-      "key": "proof",
-      "value": ""
-    }
-  ],
   "item": [
     {
-      "name": "Bootstrap current session",
+      "name": "Record a consent withdrawal",
       "request": {
         "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
+        "header": [],
+        "url": {
+          "raw": "{{shopUrl}}/module/hardalanalytics/withdraw?ajax=1",
+          "host": [
+            "{{shopUrl}}"
+          ],
+          "path": [
+            "module",
+            "hardalanalytics",
+            "withdraw"
+          ],
+          "query": [
             {
-              "key": "bootstrap",
-              "value": "1",
-              "type": "text"
-            },
-            {
-              "key": "scope_id",
-              "value": "{{scope}}",
-              "type": "text"
+              "key": "ajax",
+              "value": "1"
             }
           ]
-        }
+        },
+        "description": "Sent with navigator.sendBeacon when a visitor unticks the psgdpr consent box. Stores the withdrawal time in PrestaShop's own visitor cookie, so a psgdpr grant logged before it no longer counts. `ajax=1` makes PrestaShop run the ajax response; without it the request fails. Returns 204 with no body. Any other method changes nothing."
       },
       "event": [
         {
@@ -56,221 +35,19 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.collectionVariables.unset(\"token\");",
-              "const data = pm.response.json();",
-              "if (data.ok) pm.collectionVariables.set(\"token\", data.token);"
+              "pm.test('Withdrawal is accepted without a body', () => {",
+              "  pm.response.to.have.status(204);",
+              "});"
             ]
           }
         }
       ]
-    },
+    }
+  ],
+  "variable": [
     {
-      "name": "Selected product",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{token}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "id_product",
-              "value": "3",
-              "type": "text"
-            },
-            {
-              "key": "id_product_attribute",
-              "value": "7",
-              "type": "text"
-            },
-            {
-              "key": "quantity",
-              "value": "1",
-              "type": "text"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Combination by attribute IDs",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{token}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "id_product",
-              "value": "3",
-              "type": "text"
-            },
-            {
-              "key": "attributes",
-              "value": "8,12",
-              "type": "text"
-            },
-            {
-              "key": "quantity",
-              "value": "1",
-              "type": "text"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Product list",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{token}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "scope",
-              "value": "list",
-              "type": "text"
-            },
-            {
-              "key": "item_list_id",
-              "value": "category-8",
-              "type": "text"
-            },
-            {
-              "key": "item_list_name",
-              "value": "Hats",
-              "type": "text"
-            },
-            {
-              "key": "products",
-              "value": "3-7,4-0",
-              "type": "text"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Cart and customized lines",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{token}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "scope",
-              "value": "cart",
-              "type": "text"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Serve purchase once",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/snapshot?ajax=1",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{token}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "scope",
-              "value": "purchase",
-              "type": "text"
-            },
-            {
-              "key": "id_cart",
-              "value": "{{cart}}",
-              "type": "text"
-            },
-            {
-              "key": "proof",
-              "value": "{{proof}}",
-              "type": "text"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Signed-in identity with analytics consent",
-      "request": {
-        "method": "POST",
-        "url": "{{base}}/identity?ajax=1",
-        "description": "Enable Identify logged-in customers for this shop after installation or upgrade. Without opt-in, the response is {\"ok\": false} even with granted consent.",
-        "header": [
-          {
-            "key": "X-Requested-With",
-            "value": "XMLHttpRequest"
-          },
-          {
-            "key": "X-Hardal-Token",
-            "value": "{{token}}"
-          }
-        ],
-        "body": {
-          "mode": "urlencoded",
-          "urlencoded": [
-            {
-              "key": "consent",
-              "value": "granted",
-              "type": "text"
-            }
-          ]
-        }
-      }
+      "key": "shopUrl",
+      "value": "https://shop.example"
     }
   ]
 }

@@ -1,5 +1,4 @@
 const { readFileSync } = require('node:fs');
-const { createHash } = require('node:crypto');
 const vm = require('node:vm');
 const scripts = ['cart', 'consent', 'catalog', 'events'].map(name =>
   readFileSync(__dirname + '/../../hardalanalytics/views/js/hardal-' + name + '.js', 'utf8'));
@@ -35,29 +34,20 @@ function location(href) {
 }
 function browser(options = {}) {
   const config = {
-    identify: false, identityUrl: '/identity', snapshotUrl: '/snapshot',
-    scope: 'shop', moduleId: 19, page: 'index', ...options.config,
+    cart: options.cart || cart(0), moduleId: 19, page: 'index', ...options.config,
   };
-  const tag = element({ 'data-tenant-id': 'tenant', 'data-source-id': 'source', 'data-auto-track': 'true', 'data-spa': 'true' });
-  tag.dataset.src = 'https://analytics.example/tracker.js';
-  const scriptsLoaded = [], requests = [], hits = [], identities = [], writes = [], timers = [], signals = [];
-  const store = options.store || new Map();
-  const state = { cart: options.cart || cart(0), status: 'unknown', nodes: [], inputs: {} };
+  const tag = element({ 'data-tenant-id': 'tenant', 'data-source-id': 'source', 'data-auto-track': 'true', 'data-spa': 'true',
+    ...(options.tagConsent ? { 'data-consent': options.tagConsent } : {}) });
+  tag.src = 'https://analytics.example/tracker.js';
+  const scriptsLoaded = [tag], requests = [], hits = [], identities = [], writes = [], timers = [], signals = [], beacons = [];
+  const state = { cart: options.cart || cart(0), status: 'unknown', inputs: {} };
   const doc = {
-    ...events(), forms: options.forms || [], referrer: options.referrer,
+    ...events(), referrer: options.referrer,
     getElementById(id) { return id.endsWith('config') ? { textContent: JSON.stringify(config) } : tag; },
     querySelectorAll(selector) {
-      if (selector.includes('a[href]')) return (options.links || []).filter(link =>
-        selector.split(/,\s*/).includes((link.tagName || 'A').toLowerCase() + '[href]'));
-      if (selector === '[data-promotion-id]') return options.promos || [];
-      return state.nodes;
+      return selector === '[data-promotion-id]' ? options.promos || [] : [];
     },
     querySelector(selector) { return state.inputs[selector]; },
-    createElement: () => element(),
-    head: { appendChild(script) {
-      scriptsLoaded.push(script);
-      if (!options.late) load();
-    } },
     set cookie(value) { writes.push(value); },
   };
   const ps = { ...events(), currency: { iso_code: 'KWD', sign: 'KD' } };
@@ -79,56 +69,34 @@ function browser(options = {}) {
       },
       track(name, data) { hits.push([name, JSON.parse(JSON.stringify(data))]); },
     };
-    script.onload();
+    state.originalConsent = win.hrd.consent;
   }
   const win = {
     ...events(), prestashop: ps, document: doc, hardalAnalyticsConsent: options.consent,
     location: location('https://shop.example/' + (options.path || '')),
-    history: { replaceState(_, title, href) { win.location = location(href); } },
-    crypto: { subtle: { digest: async (_, data) => createHash('sha256').update(data).digest() } },
     performance: { getEntriesByType: () => [{ type: options.navigation || 'navigate' }] },
     setTimeout(fn, ms) { timers.push({ fn, ms }); },
-    localStorage: { setItem(key) { writes.push(key); }, removeItem(key) { writes.push(key); } },
-    get sessionStorage() {
-      if (options.blocked) throw Error('blocked');
-      return {
-        getItem: name => store.get(name) || null,
-        setItem(name, data) { writes.push(name); store.set(name, data); },
-        removeItem(name) { writes.push(name); store.delete(name); },
-      };
-    },
+    get localStorage() { throw Error('Unexpected storage access'); },
+    get sessionStorage() { throw Error('Unexpected storage access'); },
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }
-      observe() { state.mutate = this.callback; }
+      disconnect() { this.disconnected = true; }
+      observe() { state.mutate = () => { if (!this.disconnected) this.callback(); }; }
     },
     IntersectionObserver: class {
       constructor(callback) { state.intersect = callback; }
       observe(node) { state.observed = node; }
       unobserve() {}
     },
-    async fetch(url, init) {
-      const data = Object.fromEntries(init.body);
-      const route = new URL(url).pathname.split('/').pop();
-      requests.push({ route, data, init, url });
-      let result = options.respond && options.respond(route, data, state);
-      if (!result) {
-        if (data.bootstrap) result = { ok: true, token: 'session', signedIn: !!options.signedIn };
-        else if (route === 'identity') result = { ok: true, userId: '7', traits: { phone: '+1 234' } };
-        else if (data.scope === 'cart') result = state.cart;
-        else if (data.scope === 'purchase') result = { ok: true, payload: { ...payload, transaction_id: 'REF' } };
-        else if (data.scope === 'list') result = { ok: true, productKeys: ['3:7'], payload: {
-          item_list_id: data.item_list_id, item_list_name: data.item_list_name, items: [{ ...product, index: 0 }],
-        } };
-        else result = { ok: true, payload, attribute: Number(data.id_product_attribute) || 7 };
-      }
-      return { ok: true, json: () => result };
-    },
+    async fetch(url) { requests.push(url); throw Error('Unexpected request'); },
+    navigator: { sendBeacon(url) { beacons.push(url); return true; } },
   };
+  if (!options.late) load();
   const context = vm.createContext({ window: win, document: doc, URL, URLSearchParams, TextEncoder });
   scripts.slice(0, -1).forEach(script => vm.runInContext(script, context));
   options.beforeEvents?.(win);
   vm.runInContext(scripts.at(-1), context);
-  return { win, doc, ps, state, scriptsLoaded, requests, hits, identities, store, writes, timers, signals, load,
+  return { win, doc, ps, state, scriptsLoaded, requests, hits, identities, writes, timers, signals, beacons, load,
     consent: value => win.HardalPrestashop.consent(value),
     names: () => hits.map(hit => hit[0]),
     hide: persisted => win.emit('pagehide', { persisted }),

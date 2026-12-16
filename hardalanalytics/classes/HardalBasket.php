@@ -253,6 +253,18 @@ trait HardalBasket
         return $rows;
     }
 
+    private function paymentLabel($order)
+    {
+        $label = trim((string) ($order->payment ?? ''));
+        $name = trim((string) ($order->module ?? ''));
+        if ($name !== '' && ($label === '' || $label === $name)) {
+            $module = Module::getInstanceByName($name);
+            $label = trim((string) ($module->displayName ?? ''));
+        }
+
+        return $label === $name ? '' : $label;
+    }
+
     private function orderTotals($order)
     {
         $shipping = 0.0;
@@ -280,7 +292,7 @@ trait HardalBasket
 
         return [
             'shipping_tier' => !empty($order->id_carrier) ? trim((string) (new Carrier((int) $order->id_carrier))->name) : '',
-            'payment_type' => trim((string) ($order->payment ?? '')),
+            'payment_type' => $this->paymentLabel($order),
             'products' => $order->total_products ?? null,
             'discount' => max(0, $discount),
             'tax' => $tax,

@@ -28,7 +28,7 @@ class HardalScriptTagBuilder
     /**
      * @param array<string, mixed> $settings
      */
-    public function renderIfReady(array $settings)
+    public function renderIfReady(array $settings, $consent = null)
     {
         $ready = $this->validator->ready($settings);
         if (!$ready['ok']) {
@@ -42,7 +42,8 @@ class HardalScriptTagBuilder
             $normalized['tenant_id'],
             $normalized['source_id'],
             (bool) $normalized['auto_track'],
-            (bool) $normalized['spa']
+            (bool) $normalized['spa'],
+            $consent
         );
     }
 
@@ -50,15 +51,17 @@ class HardalScriptTagBuilder
      * Escape and print one tracker tag. Callers that bypass ready() still get
      * escaped attributes; the storefront path uses renderIfReady().
      */
-    public function renderTag($trackingDomain, $tenantId, $sourceId, $autoTrack, $spa)
+    public function renderTag($trackingDomain, $tenantId, $sourceId, $autoTrack, $spa, $consent = null)
     {
         $src = rtrim((string) $trackingDomain, '/') . '/tracker.js';
 
-        return '<script type="application/json" id="hardalanalytics-tracker" data-src="' . $this->escape($src) . '"'
+        return '<script defer src="' . $this->escape($src) . '"'
             . ' data-tenant-id="' . $this->escape($tenantId) . '"'
             . ' data-source-id="' . $this->escape($sourceId) . '"'
             . ' data-auto-track="' . ($autoTrack ? 'true' : 'false') . '"'
-            . ' data-spa="' . ($spa ? 'true' : 'false') . '"></script>';
+            . ' data-spa="' . ($spa ? 'true' : 'false') . '"'
+            . ($consent === 'granted' || $consent === 'denied' ? ' data-consent="' . $consent . '"' : '')
+            . '></script>';
     }
 
     public function escape($value)

@@ -50,7 +50,7 @@ test('packaging updates never select shipping', async () => {
   assert.deepEqual(b.names(), ['begin_checkout']);
 });
 
-test('carrier waits for delivery update before requesting merchandise', async () => {
+test('carrier uses merchandise from the delivery update', async () => {
   const b = await checkout();
   const count = b.requests.length;
   b.doc.emit('change', { target: b.carrier });
@@ -58,7 +58,7 @@ test('carrier waits for delivery update before requesting merchandise', async ()
   assert.equal(b.requests.length, count);
   b.state.cart = cart(2);
   b.state.cart.payload.coupon = 'NEW';
-  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === b.carrier }] });
+  b.ps.emit('updatedDeliveryForm', { resp: { hardal: b.state.cart }, deliveryOption: [{ contains: node => node === b.carrier }] });
   await flush();
   assert.deepEqual(b.names(), ['begin_checkout', 'add_shipping_info']);
   assert.equal(b.hits[1][1].coupon, 'NEW');
@@ -72,7 +72,7 @@ test('checkout and cart pages, carrier and payment IDs deduplicate duplicate the
   b.state.inputs['input[name^="delivery_option"]:checked'] = carrier;
   b.state.inputs['input[name="payment-option"]:checked'] = payment;
   b.doc.emit('change', { target: carrier });
-  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === carrier }] });
+  b.ps.emit('updatedDeliveryForm', { resp: { hardal: b.state.cart }, deliveryOption: [{ contains: node => node === carrier }] });
   b.doc.emit('change', { target: payment });
   b.ps.emit('termsUpdated');
   await flush();
@@ -80,7 +80,7 @@ test('checkout and cart pages, carrier and payment IDs deduplicate duplicate the
   payment.id = 'payment-option-2';
   payment.labels[0].textContent = 'Transfer';
   b.doc.emit('change', { target: carrier });
-  b.ps.emit('updatedDeliveryForm', { deliveryOption: [{ contains: node => node === carrier }] });
+  b.ps.emit('updatedDeliveryForm', { resp: { hardal: b.state.cart }, deliveryOption: [{ contains: node => node === carrier }] });
   b.doc.emit('change', { target: payment });
   b.ps.emit('termsUpdated');
   await flush();
@@ -88,10 +88,10 @@ test('checkout and cart pages, carrier and payment IDs deduplicate duplicate the
   assert.equal(b.hits[1][1].shipping_tier, 'Fast');
   assert.equal(b.hits[2][1].payment_type, 'Card');
   assert.equal(b.hits[0][1].coupon, 'SAVE');
-  const repeat = browser({ config: { page: 'order' }, cart: cart(2), consent: 'granted', store: b.store });
+  const repeat = browser({ config: { page: 'order' }, cart: cart(2), consent: 'granted' });
   const view = browser({ config: { page: 'cart' }, cart: cart(2) });
   await flush();
-  assert.deepEqual(repeat.names(), []);
+  assert.deepEqual(repeat.names(), ['begin_checkout']);
   assert.deepEqual(view.names(), ['view_cart']);
   assert.equal(view.hits[0][1].coupon, undefined);
 });
@@ -111,8 +111,41 @@ test('successful cart update with a stock warning sends the confirmed delta', as
   const b = browser({ cart: cart(1) });
   await flush();
   b.state.cart = cart(2);
-  b.ps.emit('updateCart', { resp: { success: true, errors: 'Low stock', id_product: 3, id_product_attribute: 7, quantity: 2 } });
+  b.ps.emit('updateCart', { resp: { hardal: b.state.cart, success: true, errors: 'Low stock', id_product: 3, id_product_attribute: 7, quantity: 2 } });
   await flush();
+  assert.deepEqual(b.names(), ['add_to_cart']);
+  assert.equal(b.hits[0][1].items[0].quantity, 1);
+});
+
+test('core payment methods send translated labels', async () => {
+  const paymentModules = ['ps_wirepayment', 'ps_cashondelivery', 'ps_checkpayment'];
+  const b = browser({ config: { page: 'order' }, cart: cart(1) });
+  await flush();
+  for (const moduleName of paymentModules) {
+    b.doc.emit('change', { target: { name: 'payment-option', dataset: { moduleName },
+      labels: [{ textContent: 'Translated payment label' }] } });
+    await flush();
+    assert.equal(b.hits.at(-1)[1].payment_type, 'Translated payment label');
+  }
+});
+
+test('a page restored from bfcache does not measure against its stale cart', () => {
+  const b = browser({ cart: cart(1) });
+  b.hide(true);
+  b.show();
+  // Two units were added on another page; reducing the real quantity from 3 to 2 here.
+  b.ps.emit('updateCart', { resp: { hardal: cart(2), id_product: 3, id_product_attribute: 7, quantity: 2 } });
+  assert.deepEqual(b.names(), []);
+  b.ps.emit('updateCart', { resp: { hardal: cart(1), id_product: 3, id_product_attribute: 7, quantity: 1 } });
+  assert.deepEqual(b.names(), ['remove_from_cart']);
+  assert.equal(b.hits[0][1].items[0].quantity, 1);
+});
+
+test('unavailable baseline suppresses ambiguous changes and a later valid update recovers', () => {
+  const b = browser({ cart: { ok: false, empty: false, keys: null } });
+  for (const quantity of [2, 3]) {
+    b.ps.emit('updateCart', { resp: { hardal: cart(quantity), id_product: 3, id_product_attribute: 7, quantity } });
+  }
   assert.deepEqual(b.names(), ['add_to_cart']);
   assert.equal(b.hits[0][1].items[0].quantity, 1);
 });

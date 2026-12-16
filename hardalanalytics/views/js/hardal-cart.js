@@ -1,8 +1,6 @@
-window.HardalCart = function (win, config, snapshot, send, ready, storage, impressions) {
+window.HardalCart = function (win, config, send, ready, impressions) {
   var doc = win.document;
-  var previous;
-  var hints = {};
-  var revision = 0;
+  var previous = config.cart;
   var carrier;
   var choices = {};
   var initial = impressions && (config.page === 'order' || config.page === 'cart');
@@ -19,21 +17,28 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   }
 
   // Theme responses are hints only. Compare the same customized line in two
-  // private snapshots and require agreement with the resulting quantity.
-  function remember(event) {
+  // server payloads and require agreement with the resulting quantity.
+  function update(event) {
     var reason = event.reason || {};
     var resp = event.resp || {};
     var action = reason.linkAction;
     var id = resp.id_product || reason.idProduct || reason.id_product;
-    if (!id) return;
+    var before = previous;
+    if (!id && !resp.hardal && !event.hardal) return;
+    previous = resp.hardal || event.hardal;
+    if (!previous || (!previous.ok && !previous.empty)) {
+      previous = null;
+      return;
+    }
+    if (!id || !before || (!before.ok && !before.empty)) return;
     var attr = resp.id_product_attribute != null ? resp.id_product_attribute : reason.idProductAttribute || reason.id_product_attribute || 0;
     var custom = resp.id_customization != null ? resp.id_customization : reason.idCustomization || reason.id_customization || 0;
     var key = [id, attr, custom].join(':');
-    hints[key] = { action, reason, resp };
+    mutation(key, { action, reason, resp }, before, previous);
   }
 
   function mutation(key, hint, before, after) {
-    if (!before || (before.cartId && after.cartId && before.cartId !== after.cartId)) return;
+    if (before.cartId && after.cartId && before.cartId !== after.cartId) return;
     if (before.ok && after.ok && before.payload.currency !== after.payload.currency) return;
     var action = hint.action;
     var reason = hint.reason;
@@ -66,35 +71,20 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
 
   function checkout(name, id, fields) {
     var key = name + ':' + previous.cartId;
-    if (choices[key] === id || (!choices[key] && storage(key) === id)) return;
+    if (choices[key] === id) return;
     choices[key] = id;
-    storage(key, id);
     send(name, Object.assign({}, previous.payload, fields));
   }
 
-  function refresh(event) {
-    var stamp = ++revision;
-    var before = previous;
-    if (event) remember(event);
-    return snapshot({ scope: 'cart' }).then(function (body) {
-      if (stamp !== revision) return;
-      var changes = hints;
-      hints = {};
-      if (!body.ok && !body.empty) { previous = null; return; }
-      previous = body;
-      Object.keys(changes).forEach(function (key) { mutation(key, changes[key], before, body); });
-      if (initial && body.ok) {
-        initial = false;
-        if (config.page === 'cart') {
-          var payload = Object.assign({}, body.payload);
-          delete payload.coupon;
-          send('view_cart', payload);
-        } else checkout('begin_checkout', 'started');
-      }
-    });
+  if (initial && previous && previous.ok) {
+    if (config.page === 'cart') {
+      var payload = Object.assign({}, previous.payload);
+      delete payload.coupon;
+      send('view_cart', payload);
+    } else checkout('begin_checkout', 'started');
   }
 
-  function choice(input, shipping, submit) {
+  function choice(input, shipping) {
     if (!input) return;
     var label = input.labels && input.labels[0];
     if (!label && /^[\w:-]+$/.test(input.id)) label = doc.querySelector('label[for="' + input.id + '"]');
@@ -102,22 +92,13 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
     var text = String(label && (label.textContent || label.innerText) || '').replace(/\s+/g, ' ').trim();
     var moduleName = input.dataset && input.dataset.moduleName;
     var id = shipping ? input.value || input.id : (moduleName || '') + ':' + text;
-    if (!id || !text) return;
+    if (!id || !text || (!shipping && text === moduleName)) return;
     var entry = shipping
       ? { name: 'add_shipping_info', id: String(id).replace(/,+$/, ''), fields: { shipping_tier: text } }
       : { name: 'add_payment_info', id: String(id), fields: { payment_type: text } };
-    if (submit && previous && previous.ok) return checkout(entry.name, entry.id, entry.fields);
-    snapshot({ scope: 'cart' }).then(function (body) {
-      if (!body.ok) return;
-      previous = body;
-      if (initial) {
-        initial = false;
-        checkout('begin_checkout', 'started');
-      }
-      checkout(entry.name, entry.id, entry.fields);
-    });
+    if (previous && previous.ok) checkout(entry.name, entry.id, entry.fields);
   }
-  function payment() { choice(doc.querySelector('input[name="payment-option"]:checked'), false, true); }
+  function payment() { choice(doc.querySelector('input[name="payment-option"]:checked'), false); }
 
   doc.addEventListener('change', function (event) {
     var input = event.target;
@@ -132,12 +113,19 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
   }, true);
   doc.addEventListener('submit', function (event) {
     if (event.target.id === 'js-delivery' && !carrier) {
-      choice(doc.querySelector('input[name^="delivery_option"]:checked'), true, true);
+      choice(doc.querySelector('input[name^="delivery_option"]:checked'), true);
     }
     if (event.target.closest && event.target.closest('#payment-confirmation, #checkout-payment-step')) payment();
   }, true);
+  // A page restored from the back/forward cache holds the cart as it was when the visitor
+  // left; it may have changed since. Measure from the next server snapshot instead.
+  win.addEventListener('pageshow', function (event) {
+    if (event.persisted) previous = null;
+  });
+
   ready(function (ps) {
-    ps.on('updatedDeliveryForm', function () {
+    ps.on('updatedDeliveryForm', function (event) {
+      if (event && event.resp && event.resp.hardal) previous = event.resp.hardal;
       if (!carrier) return;
       var selected = carrier;
       carrier = null;
@@ -149,15 +137,7 @@ window.HardalCart = function (win, config, snapshot, send, ready, storage, impre
       if (resp.success === false || resp.hasError) return;
       var warning = resp.success === true && typeof resp.errors === 'string';
       if (!warning && resp.errors && resp.errors.length) return;
-      refresh(event);
+      update(event);
     });
   });
-  refresh();
-  return function () {
-    carrier = null;
-    hints = {};
-    previous = null;
-    initial = false;
-    refresh();
-  };
 };

@@ -4,7 +4,15 @@ echo "\n# module lifecycle and storefront guard\n";
 
 $module = resetHardalState();
 check($module->install() === true, 'install succeeds');
-check_eq($module->hooks, ['displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent', 'actionAuthentication', 'actionCustomerAccountAdd'], 'install registers the storefront and GDPR hooks');
+check_eq($module->hooks, [
+    'displayHeader', 'displayBeforeBodyClosingTag', 'registerGDPRConsent', 'actionAuthentication',
+    'actionCustomerAccountAdd', 'actionOutputHTMLBefore', 'actionAjaxDieCartControllerdisplayAjaxUpdateBefore',
+    'actionAjaxDieOrderControllerdisplayAjaxselectDeliveryOptionBefore',
+    'actionAjaxDieProductControllerdisplayAjaxRefreshBefore', 'actionAjaxDieCategoryControllerdoProductSearchBefore',
+    'actionAjaxDieSearchControllerdoProductSearchBefore', 'actionAjaxDieManufacturerControllerdoProductSearchBefore',
+    'actionAjaxDieSupplierControllerdoProductSearchBefore', 'actionAjaxDieNewProductsControllerdoProductSearchBefore',
+    'actionAjaxDieBestSalesControllerdoProductSearchBefore', 'actionAjaxDiePricesDropControllerdoProductSearchBefore',
+], 'install registers the storefront, GDPR and native update hooks');
 check(Configuration::get(Hardalanalytics::KEY_AUTO) == 1, 'auto-track defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_SPA) == 1, 'spa defaults to on');
 check(Configuration::get(Hardalanalytics::KEY_IDENTIFY) === 0, 'identify defaults to off');
@@ -12,7 +20,9 @@ check($module->hookDisplayHeader([]) === '', 'nothing is output before settings 
 
 Tools::$submitted['submitHardalanalytics'] = true;
 $empty = $module->getContent();
-check(strpos($empty, 'Tracking domain is required.') !== false, 'missing tracking domain is explained');
+check_eq(substr_count($empty, 'module_error'), 3, 'each missing field gets a separate alert');
+check(!empty(HelperForm::$last['forms'][0]['form']['description']), 'setup guidance appears before configuration');
+check(strpos($empty, 'HTTPS tracking origin is required.') !== false, 'missing tracking domain is explained');
 check(strpos($empty, 'Tenant ID is required.') !== false, 'missing tenant id is explained');
 check(strpos($empty, 'Source ID is required.') !== false, 'missing source id is explained');
 check(strpos($empty, 'tracker.js') === false, 'the configuration page does not print the tracker');
@@ -27,14 +37,25 @@ Tools::$values = [
     Hardalanalytics::KEY_IDENTIFY => '1',
 ];
 $saved = $module->getContent();
+check(empty(HelperForm::$last['forms'][0]['form']['description']), 'valid settings hide the setup hint');
+check_eq(HelperForm::$last['forms'][0]['form']['input'][0]['label'], 'HTTPS tracking origin', 'origin matches Setup');
+check(strpos(HelperForm::$last['forms'][0]['form']['input'][0]['desc'], 'duplicate events') !== false, 'setup warns about duplicate tracking');
+check(strpos($saved, 'id_module=' . (int) $module->id) !== false, 'consent example includes the installed module ID');
 check(strpos($saved, 'Settings saved.') !== false, 'valid settings save');
 check(Configuration::get('HARDALANALYTICS_IDENTIFY_OPT_IN') === 1, 'form saves the identify opt-in');
 check(Configuration::get(Hardalanalytics::KEY_DOMAIN) === 'https://analytics.example.com', 'the saved domain has no trailing slash');
 
 $previous = Configuration::get(Hardalanalytics::KEY_DOMAIN);
 Tools::$values[Hardalanalytics::KEY_DOMAIN] = 'https://analytics.example.com/collect';
+Tools::$values[Hardalanalytics::KEY_TENANT] = 'new tenant';
+Tools::$values[Hardalanalytics::KEY_SOURCE] = 'new source';
+Tools::$values[Hardalanalytics::KEY_IDENTIFY] = '0';
 $rejected = $module->getContent();
-check(strpos($rejected, 'Tracking domain must be an HTTPS URL') !== false, 'a path is rejected with the reason');
+foreach (Tools::$values as $field => $value) {
+    check_eq((string) HelperForm::$last['values'][$field], $value, 'invalid form redisplays ' . $field);
+}
+check_eq(Configuration::get(Hardalanalytics::KEY_IDENTIFY), 1, 'invalid form leaves identification unchanged');
+check(strpos($rejected, 'HTTPS tracking origin must be an HTTPS URL') !== false, 'a path is rejected with the reason');
 check(Configuration::get(Hardalanalytics::KEY_DOMAIN) === $previous, 'an invalid save does not replace the stored domain');
 
 Configuration::updateValue(Hardalanalytics::KEY_DOMAIN, 'https://analytics.example.com');
@@ -102,31 +123,23 @@ $module->context->controller->php_self = 'product';
 Product::$prices['3:0:0'] = 73.61;
 $productHtml = $module->hookDisplayHeader([]);
 $productConfig = configFromHtml($productHtml);
-check($productConfig['page'] === 'product' && $productConfig['productId'] === 3, 'product requests a snapshot');
-check(!isset($productConfig['events']) && strpos($productHtml, '73.61') === false && strpos($productHtml, 'SKU-3') === false, 'personalized prices stay out of HTML');
+check($productConfig['page'] === 'product' && $productConfig['product']['id'] === 3, 'product data is rendered');
+check(strpos($productHtml, '73.61') !== false && strpos($productHtml, 'SKU-3') !== false, 'server renders price and SKU');
 
-function storefrontSnapshot($module, $config, $event)
+function storefrontSnapshot($config, $event)
 {
-    $_SERVER['REQUEST_METHOD'] = 'POST';
-    $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
-    $session = hardalRequest($module, 'Snapshot', ['bootstrap' => '1', 'scope_id' => $config['scope']]);
-    $_SERVER['HTTP_X_HARDAL_TOKEN'] = $session['token'];
-    $params = $config['page'] === 'product' ? [
-        'id_product' => (string) $config['productId'], 'id_product_attribute' => (string) $config['attribute'], 'quantity' => '1',
-    ] : ['scope' => 'cart'];
-    $response = hardalRequest($module, 'Snapshot', $params);
-    unset($_SERVER['HTTP_X_HARDAL_TOKEN']);
-    check($response['ok'], $event . ' private snapshot');
-    $GLOBALS['storefrontCases'][] = compact('session', 'config', 'params', 'response', 'event');
+    $response = $event === 'view_item' ? $config['product'] : $config['cart'];
+    check(!empty($response['payload']), $event . ' rendered payload');
+    $GLOBALS['storefrontCases'][] = compact('config', 'response', 'event');
 
     return $response['payload'];
 }
 
-$productPayload = storefrontSnapshot($module, $productConfig, 'view_item');
+$productPayload = storefrontSnapshot($productConfig, 'view_item');
 check_eq($productPayload['value'], 73.61, 'view_item value is the tax-excluded price');
 check_eq($productPayload['items'][0]['item_id'], 'SKU-3', 'view_item item_id is the reference');
 check_eq($productPayload['items'][0]['quantity'], 1, 'view_item quantity is 1');
-check($productConfig['identify'] === true, 'identify is enabled in the page config without traits');
+check($productConfig['identity'] === null, 'non-account pages omit identity');
 check(strpos($productHtml, 'page_view') === false, 'the module does not send its own page_view');
 
 foreach ([0 => 'SKU-M', 8 => 'SKU-L'] as $requested => $sku) {
@@ -141,7 +154,7 @@ foreach ([0 => 'SKU-M', 8 => 'SKU-L'] as $requested => $sku) {
     }
     $module->context->controller->php_self = 'product';
     $config = configFromHtml($module->hookDisplayHeader([]));
-    $item = storefrontSnapshot($module, $config, 'view_item')['items'][0];
+    $item = storefrontSnapshot($config, 'view_item')['items'][0];
     check_eq($item['item_id'], $sku, 'view_item uses the requested or default combination');
     $added = $module->buildAddToCartPayload(3, $requested ?: 7, 1);
     check_eq($item['item_id'], $added['items'][0]['item_id'], 'view and cart SKUs agree');
@@ -162,8 +175,8 @@ $module->context->cart->products = [[
     'manufacturer_name' => 'Hardal',
 ]];
 $cartConfig = configFromHtml($module->hookDisplayHeader([]));
-check($cartConfig['page'] === 'cart' && !isset($cartConfig['events']), 'cart HTML requests a private view_cart');
-$snapshot = storefrontSnapshot($module, $cartConfig, 'view_cart');
+check($cartConfig['page'] === 'cart' && !isset($cartConfig['events']), 'cart HTML renders view_cart');
+$snapshot = storefrontSnapshot($cartConfig, 'view_cart');
 check_eq($snapshot['items'][0]['item_category'], 'Accessories', 'localized category replaces cart slug');
 check_eq($snapshot['value'], 20.0, 'view_cart excludes tax');
 
@@ -181,8 +194,8 @@ $module->context->cart->products = [[
 ]];
 $module->context->cart->rules = [['code' => 'WELCOME10']];
 $checkout = configFromHtml($module->hookDisplayHeader([]));
-check($checkout['page'] === 'order' && !isset($checkout['events']), 'checkout requests private begin_checkout');
-$snapshot = storefrontSnapshot($module, $checkout, 'begin_checkout');
+check($checkout['page'] === 'order' && !isset($checkout['events']), 'checkout renders begin_checkout');
+$snapshot = storefrontSnapshot($checkout, 'begin_checkout');
 check_eq($snapshot['coupon'], 'WELCOME10', 'begin_checkout includes the cart rule code');
 check_eq($snapshot['value'], 10.0, 'begin_checkout value excludes shipping and tax');
 
@@ -218,7 +231,7 @@ Tools::$values['s'] = 'hat';
 $header = $module->hookDisplayHeader([]);
 check(trackerSettingsCount($header) === 1 && strpos($header, 'hardal-events.js') !== false, 'listing scripts stay in the header');
 foreach (['cart', 'consent', 'catalog', 'events'] as $script) {
-    check(strpos($header, 'hardal-' . $script . '.js?v=1.0.0-2"') !== false, $script . ' uses the shared asset revision');
+    check(strpos($header, 'hardal-' . $script . '.js?v=1.0.0-3"') !== false, $script . ' uses the shared asset revision');
 }
 check(configFromHtml($header) === null, 'listing config waits for product search');
 $module->context->smarty->vars['listing'] = [
@@ -232,9 +245,9 @@ check(trackerSettingsCount($footer) === 0, 'footer does not repeat the tracker')
 check($module->hookDisplayBeforeBodyClosingTag([]) === '', 'listing config is printed once');
 $search = configFromHtml($footer);
 check($search['page'] === 'search' && !isset($search['events']), 'search term comes from browser URL only');
-check_eq($search['list']['item_list_id'], 'search', 'search list id');
-check_eq($search['list']['products'], ['3-0'], 'search supplies product ids only');
-$listEvent = $module->buildListedProducts('search', 'Search Results', implode(',', $search['list']['products']));
+check_eq($search['list']['payload']['item_list_id'], 'search', 'search list id');
+check_eq($search['list']['keys'], ['3:0'], 'search supplies product keys');
+$listEvent = $search['list']['payload'];
 check_eq($listEvent['items'][0]['index'], 0, 'listing items are indexed');
 
 $module = configuredModule();
@@ -248,8 +261,8 @@ $module->context->employee = (object) ['id' => 4];
 check($module->hookDisplayBeforeBodyClosingTag([]) === '', 'the late hook checks the output guard');
 $module->context->employee = null;
 $category = configFromHtml($module->hookDisplayBeforeBodyClosingTag([]));
-check_eq($category['list']['products'], ['3-0'], 'category requests one list after search');
-check_eq($category['list']['item_list_id'], 'category-8', 'category map uses the category id');
+check_eq($category['list']['keys'], ['3:0'], 'category requests one list after search');
+check_eq($category['list']['payload']['item_list_id'], 'category-8', 'category map uses the category id');
 
 // ArrayObject implements ArrayAccess, IteratorAggregate and Countable.
 final class HardalTestProductListingLazyArray extends ArrayObject
@@ -271,8 +284,8 @@ $module->context->smarty->vars['listing'] = new ArrayObject([
     ]),
 ]);
 $lazyConfig = configFromHtml($module->hookDisplayBeforeBodyClosingTag([]));
-check_eq($lazyConfig['list']['products'], ['4-7', '3-0'], 'lazy products supply ordered combination ids');
-$lazyItems = $module->buildListedProducts('search', 'Search Results', implode(',', $lazyConfig['list']['products']))['items'];
+check_eq($lazyConfig['list']['keys'], ['4:7', '3:0'], 'lazy products supply ordered combination ids');
+$lazyItems = $lazyConfig['list']['payload']['items'];
 check_eq(array_column($lazyItems, 'item_id'), ['SKU-4', 'SKU-3'], 'lazy products populate view_item_list');
 check_eq(array_column($lazyItems, 'index'), [0, 1], 'lazy products keep their displayed positions');
 check(strpos(json_encode($lazyConfig), 'caps') === false, 'lazy query stays out of config');
@@ -315,6 +328,13 @@ check_eq($first['transaction_id'], 'XKBKNABJK', 'purchase uses the order referen
 check_eq($first['tax'], 6.2, 'purchase tax is separate');
 check_eq($first['shipping'], 5.99, 'purchase shipping is separate');
 check_eq($first['coupon'], 'SUMMER20', 'purchase includes the coupon');
+foreach (['ps_wirepayment', 'ps_cashondelivery', 'ps_checkpayment'] as $method) {
+    $paid = clone $order;
+    $paid->module = $method;
+    check_eq($module->purchaseSnapshot($paid, 13, 'fixture')['payment_type'], 'Card', 'store payment label for ' . $method);
+}
+$paid->module = $paid->payment = 'ps_wirepayment';
+check_eq($module->purchaseSnapshot($paid, 13, 'fixture')['payment_type'], 'Bank transfer', 'raw payment name resolves to display name');
 $parcel = clone $order;
 $parcel->id = 2;
 $foreignParcel = clone $parcel;
@@ -373,21 +393,21 @@ check($module->version === '1.0.0' && strpos(file_get_contents($root . 'config.x
 check(!glob($root . 'upgrade/*.php'), 'fresh install only');
 check_eq(array_slice(Shop::$contexts, -4), [[4, null], [1, 1], [4, null], [1, 1]], 'install and uninstall restore shop context');
 $sql = Db::getInstance()->sql;
-check_eq(substr_count(implode("\n", $sql), 'CREATE TABLE'), 1, 'only purchase storage is installed');
+check_eq(substr_count(implode("\n", $sql), 'CREATE TABLE'), 1, 'only purchase deduplication needs a module table');
 check(strpos(implode("\n", $sql), 'CREATE TABLE IF NOT EXISTS `ps_hardal_purchase`') !== false, 'purchase table created');
-check_eq(end($sql), 'DROP TABLE IF EXISTS `ps_hardal_purchase`', 'purchase table removed');
+check_eq(array_slice($sql, -2), ['DROP TABLE IF EXISTS `ps_hardal_purchase`', 'DROP TABLE IF EXISTS `ps_hardal_account`'], 'both tables removed');
 
 $module = configuredModule();
 Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 0);
 $config = configFromHtml($module->hookDisplayHeader([]));
-check(!$config['identify'] && !$config['identityUrl'], 'disabled identity survives ready normalization');
+check($config['identity'] === null && !isset($config['identityUrl']), 'disabled identity survives ready normalization');
 $module = configuredModule();
 $module->context->customer->id = 7;
 $module->context->customer->logged = true;
 Configuration::updateValue('HARDALANALYTICS_IDENTIFY', 1);
 unset(Configuration::$store['HARDALANALYTICS_IDENTIFY_OPT_IN']);
 $config = configFromHtml($module->hookDisplayHeader([]));
-check(!$config['identify'] && !$config['identityUrl'], 'unset identify disables the storefront');
+check($config['identity'] === null && !isset($config['identityUrl']), 'unset identify disables the storefront');
 check($module->buildIdentity() === null, 'unset identify disables customer lookup');
 Configuration::updateValue(Hardalanalytics::KEY_IDENTIFY, 1);
 $module->context->cart->id_address_delivery = 4;
@@ -434,11 +454,16 @@ check_eq(Configuration::$readShop, 2, 'configuration follows shop context');
 
 $module = configuredModule();
 $module->context->controller->php_self = 'order-confirmation';
+$_SERVER['QUERY_STRING'] = 'id_cart=13&key=fixture';
 Tools::$values = ['id_cart' => 13, 'key' => 'fixture', 'id_order' => 42];
 $html = $module->hookDisplayHeader([]);
+check(strpos($html, 'history.replaceState') !== false, 'confirmation cleans its address first');
+// The cleanup script names the parameters it removes; check the rest carries none of them.
+$html = preg_replace('~<script>\(function\(\)\{try\{var u=new URL.*?</script>~', '', $html);
 check(strpos($html, 'fixture') === false && strpos($html, 'id_cart') === false
-    && strpos($html, 'id_order') === false && strpos($html, 'transaction_id') === false,
-    'confirmation settings contain no order data');
+    && strpos($html, 'id_order') === false && configFromHtml($html)['purchase']['transaction_id'] === 'REF',
+    'confirmation includes purchase without credentials');
+unset($_SERVER['QUERY_STRING']);
 Shop::$scope = Shop::CONTEXT_ALL;
 check(strpos($module->getContent(), 'Select one shop') !== false, 'configuration requires individual shop context');
 Shop::$scope = Shop::CONTEXT_SHOP;
@@ -455,7 +480,7 @@ foreach (['hook', 'table', 'configuration'] as $failure) {
     check_eq(Module::$uninstalls, $uninstalls + 1, 'rollback calls parent uninstall');
     check_eq($module->hooks, [], 'rollback removes registered hooks');
     check_eq(Configuration::$store, [], 'rollback removes partial configuration');
-    check_eq(end($db->sql), 'DROP TABLE IF EXISTS `ps_hardal_purchase`',
+    check_eq(array_slice($db->sql, -2), ['DROP TABLE IF EXISTS `ps_hardal_purchase`', 'DROP TABLE IF EXISTS `ps_hardal_account`'],
         'rollback drops all module tables');
     $db->failCreate = false;
     Configuration::$fail = null;

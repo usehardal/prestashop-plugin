@@ -6,41 +6,123 @@ if (!defined('_PS_VERSION_')) {
 
 trait HardalAccount
 {
+    private $pendingAccount;
+
     public function hookActionAuthentication($params)
     {
-        $cookie = $this->context->cookie;
-        if (($cookie->hardal_account_event ?? '') === 'sign_up'
-            && time() - (int) $cookie->hardal_account_time <= self::ACCOUNT_EVENT_TTL) {
-            return;
-        }
-        $cookie->hardal_account_event = 'login';
-        $cookie->hardal_account_time = time();
-        $cookie->write();
+        $this->rememberAccount(false);
     }
 
     public function hookActionCustomerAccountAdd($params)
     {
-        if (!isset($params['newCustomer']) || !empty($params['newCustomer']->is_guest)) {
-            return;
+        if (isset($params['newCustomer']) && empty($params['newCustomer']->is_guest)
+            && (int) $params['newCustomer']->id === (int) $this->context->customer->id) {
+            $this->rememberAccount(true);
         }
-        $cookie = $this->context->cookie;
-        $cookie->hardal_account_event = 'sign_up';
-        $cookie->hardal_account_time = time();
-        $cookie->write();
     }
 
-    public function consumeAccountEvent()
+    private function accountScope()
     {
-        $cookie = $this->context->cookie;
-        $event = $cookie->hardal_account_event ?? '';
-        if (!$event) {
+        $session = (int) ($this->context->cookie->session_id ?? 0);
+        $customer = $this->context->customer;
+        if (!$session || empty($customer->id) || !empty($customer->is_guest)) {
+            return [];
+        }
+
+        return [
+            'id_shop' => (int) $this->context->shop->id,
+            'id_customer' => (int) $customer->id,
+            'id_session' => $session,
+        ];
+    }
+
+    private function rememberAccount($registration)
+    {
+        try {
+            // PS9 can cache the old CustomerSession in Cookie::getSession() across
+            // updateCustomer(). Validate isLogged() on the rendering request.
+            if (!$this->shouldOutput() || empty($this->context->customer->logged)
+                || !($scope = $this->accountScope())) {
+                return;
+            }
+            $previous = $this->pendingAccount ?? $_SESSION['hardalanalytics_account'][$scope['id_shop']] ?? null;
+            if (!$registration && $previous && $previous['scope'] === $scope
+                && $previous['registration'] && $previous['expires'] >= time()) {
+                return;
+            }
+            $this->pendingAccount = [
+                'scope' => $scope,
+                'registration' => $registration,
+                'expires' => time() + self::ACCOUNT_EVENT_TTL,
+            ];
+            // PrestaShop can open its notification session only after this hook, during redirect or display.
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                $this->saveAccountEvent();
+            } else {
+                register_shutdown_function(function () {
+                    $this->saveAccountEvent();
+                });
+            }
+        } catch (Throwable $error) {
+            // Analytics must never interrupt authentication.
+        }
+    }
+
+    private function saveAccountEvent()
+    {
+        if ($this->pendingAccount && session_status() === PHP_SESSION_ACTIVE) {
+            $shop = $this->pendingAccount['scope']['id_shop'];
+            $_SESSION['hardalanalytics_account'][$shop] = $this->pendingAccount;
+            $this->pendingAccount = null;
+        }
+    }
+
+    private function consumeAccountEvent()
+    {
+        if (session_status() !== PHP_SESSION_ACTIVE) {
             return null;
         }
-        $age = time() - (int) ($cookie->hardal_account_time ?? 0);
-        unset($cookie->hardal_account_event, $cookie->hardal_account_time);
-        $cookie->write();
+        $this->saveAccountEvent();
+        $scope = $this->accountScope();
+        if (!$scope) {
+            return null;
+        }
+        $shop = $scope['id_shop'];
+        $row = $_SESSION['hardalanalytics_account'][$shop] ?? null;
+        if (!$row || $row['scope'] !== $scope || !$this->signedIn()) {
+            return null;
+        }
+        unset($_SESSION['hardalanalytics_account'][$shop]);
+        if ($row['expires'] < time()) {
+            return null;
+        }
 
-        return $age <= self::ACCOUNT_EVENT_TTL && in_array($event, ['login', 'sign_up'], true) ? $event : null;
+        return $row['registration'] ? 'sign_up' : 'login';
+    }
+
+    private function savedGrant()
+    {
+        $module = (int) $this->id;
+        $customer = $this->signedIn() ? (int) $this->context->customer->id : 0;
+        $guest = $customer ? 0 : (int) ($this->context->cookie->id_guest ?? 0);
+        // psgdpr_log has no shop column. Never infer consent from an IP or another shop.
+        if (!$module || (!$customer && !$guest) || Shop::isFeatureActive() || !Module::isEnabled('psgdpr')) {
+            return false;
+        }
+        // A withdrawal recorded by the withdraw controller wins over every earlier grant.
+        $denied = (string) ($this->context->cookie->hardalanalytics_denied ?? '');
+        $after = preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $denied)
+            ? ' AND date_add > \'' . $denied . '\'' : '';
+        try {
+            // LoggerService::REQUEST_TYPE_CONSENT_COLLECTING
+            return (bool) Db::getInstance()->getValue('SELECT 1 FROM `' . _DB_PREFIX_ . 'psgdpr_log`
+                WHERE request_type = 1 AND id_module = ' . $module . ' AND id_customer = ' . $customer
+                . ' AND id_guest = ' . $guest . $after
+                . ' AND EXISTS (SELECT 1 FROM `' . _DB_PREFIX_ . 'psgdpr_consent`
+                    WHERE id_module = ' . $module . ' AND active = 1)', false);
+        } catch (Throwable $error) {
+            return false;
+        }
     }
 
     public function buildIdentity()

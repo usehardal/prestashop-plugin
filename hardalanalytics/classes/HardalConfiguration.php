@@ -12,6 +12,7 @@ trait HardalConfiguration
             return $this->displayError($this->l('Select one shop to configure Hardal Analytics.'));
         }
         $html = '';
+        $submitted = null;
 
         if (Tools::isSubmit('submitHardalanalytics') && ($_SERVER['REQUEST_METHOD'] ?? 'POST') === 'POST') {
             $result = $this->validator->validate([
@@ -28,15 +29,22 @@ trait HardalConfiguration
                     ? $this->displayConfirmation($this->l('Settings saved.'))
                     : $this->displayError($this->l('Settings could not be saved.'));
             } else {
-                $messages = [];
-                foreach ($result['errors'] as $code) {
-                    $messages[] = htmlspecialchars($this->translateError($code), ENT_QUOTES, 'UTF-8');
+                $submitted = [];
+                foreach ([self::KEY_DOMAIN, self::KEY_TENANT, self::KEY_SOURCE] as $key) {
+                    $submitted[$key] = (string) Tools::getValue($key, '');
                 }
-                $html .= $this->displayError(implode('<br>', $messages));
+                foreach ([self::KEY_AUTO, self::KEY_SPA, self::KEY_IDENTIFY] as $key) {
+                    $submitted[$key] = (int) $this->validator->submittedSwitch(Tools::getValue($key));
+                }
+                foreach ($result['errors'] as $code) {
+                    $html .= $this->displayError($this->translateError($code));
+                }
             }
         }
 
-        return $html . $this->renderForm();
+        return $html . $this->renderForm($submitted)
+            . '<p>' . $this->l('PrestaShop GDPR consent hook for your theme')
+            . ' <code>{hook h="displayGDPRConsent" id_module=' . (int) $this->id . '}</code></p>';
     }
 
     private function readSettings()
@@ -94,9 +102,9 @@ trait HardalConfiguration
     {
         switch ($code) {
             case 'domain_required':
-                return $this->l('Tracking domain is required.');
+                return $this->l('HTTPS tracking origin is required.');
             case 'domain_invalid':
-                return $this->l('Tracking domain must be an HTTPS URL with no path, query, or fragment. Example: https://analytics.example.com');
+                return $this->l('HTTPS tracking origin must be an HTTPS URL with no path, query, or fragment. Example: https://analytics.example.com');
             case 'tenant_required':
                 return $this->l('Tenant ID is required.');
             case 'tenant_invalid':
@@ -110,7 +118,7 @@ trait HardalConfiguration
         }
     }
 
-    private function renderForm()
+    private function renderForm($submitted)
     {
         $helper = new HelperForm();
         $helper->show_toolbar = false;
@@ -128,12 +136,17 @@ trait HardalConfiguration
             $languages = $this->context->controller->getLanguages();
         }
         $helper->tpl_vars = [
-            'fields_value' => $this->formValues(),
+            'fields_value' => $submitted ?? $this->formValues(),
             'languages' => $languages,
             'id_language' => $helper->default_form_language,
         ];
 
-        return $helper->generateForm([$this->formFields()]);
+        $fields = $this->formFields();
+        if ($this->validator->ready($this->readSettings())['ok']) {
+            unset($fields['form']['description']);
+        }
+
+        return $helper->generateForm([$fields]);
     }
 
     private function adminConfigureUrl()
@@ -176,14 +189,14 @@ trait HardalConfiguration
                     'title' => $this->l('Hardal settings'),
                     'icon' => 'icon-bar-chart',
                 ],
-                'description' => $this->l('Nothing is added to the storefront until the tracking domain, tenant ID, and source ID are all valid. Copy them from Hardal → Setup.'),
+                'description' => $this->l('Nothing is added to the storefront until the HTTPS tracking origin, tenant ID, and source ID are all valid. Copy them from Hardal → Setup.'),
                 'input' => [
                     [
                         'type' => 'text',
-                        'label' => $this->l('Tracking domain'),
+                        'label' => $this->l('HTTPS tracking origin'),
                         'name' => self::KEY_DOMAIN,
                         'required' => true,
-                        'desc' => $this->l('HTTPS base URL only, with no path. Example: https://analytics.example.com'),
+                        'desc' => $this->l('Copy the HTTPS origin from Hardal Setup without a path (for example, https://analytics.example.com). Remove existing Hardal snippets from your theme and tag manager to avoid duplicate events.'),
                     ],
                     [
                         'type' => 'text',
@@ -224,7 +237,7 @@ trait HardalConfiguration
                         'label' => $this->l('Identify logged-in customers'),
                         'name' => self::KEY_IDENTIFY,
                         'is_bool' => true,
-                        'desc' => $this->l('When on, hrd.identify() runs only after the visitor grants consent. Default: off. Traits are loaded from an uncached request and are not written into the page.'),
+                        'desc' => $this->l('When on, hrd.identify() runs only after the visitor grants consent. Default: off. Customer details are included in private page HTML only at login or registration.'),
                         'values' => [
                             ['id' => 'identify_on', 'value' => 1, 'label' => $this->l('Yes')],
                             ['id' => 'identify_off', 'value' => 0, 'label' => $this->l('No')],

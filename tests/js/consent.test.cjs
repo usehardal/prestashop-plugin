@@ -1,37 +1,84 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { browser, cart, deferred, flush, payload } = require('./browser.cjs');
+const { browser, cart, deferred, flush } = require('./browser.cjs');
 const granted = 'granted';
 const denied = 'denied';
-const account = { signedIn: true, config: { identify: true }, consent: () => 'granted' };
+const identity = { userId: '7', traits: { phone: '+1 234' } };
+const account = { config: { accountEvent: 'login', identity }, consent: () => 'granted' };
 
-test('a stale consent bridge skips shared-bus consent listeners', async () => {
-  const b = browser({ beforeEvents(win) {
-    const create = win.HardalConsent;
-    win.HardalConsent = (...args) => {
-      const bridge = create(...args);
-      delete bridge.consentEvent;
-      return bridge;
-    };
-  } });
+for (const accountEvent of ['login', 'sign_up']) {
+  test(accountEvent + ' requires a server event, identifies once after confirmation', async () => {
+    const b = browser({ config: { accountEvent, identity } });
+    b.ps.emit(accountEvent);
+    assert.deepEqual(b.hits, [[accountEvent, { method: 'PrestaShop' }]]);
+    assert.deepEqual(b.identities, []);
+    await b.consent(granted);
+    await b.consent(denied);
+    await b.consent(granted);
+    assert.equal(b.identities.length, 1);
+    const next = browser({ config: { identity, savedGrant: true } });
+    next.ps.emit(accountEvent);
+    await flush();
+    assert.deepEqual(next.signals, [granted]);
+    assert.deepEqual(next.identities, []);
+    assert.deepEqual(next.hits, []);
+  });
+}
+
+test('a tracker started with the stored grant gets no consent call and still identifies', async () => {
+  const b = browser({ config: { ...account.config, savedGrant: true }, tagConsent: granted });
+  b.ps.emit('login');
   await flush();
-  b.ps.emit('cookieConsent', { consent: granted });
-  b.ps.emit('updateConsent', { consent: granted });
   assert.deepEqual(b.signals, []);
+  assert.equal(b.identities.length, 1);
 });
 
-test('direct hrd.consent revocation invalidates pending identity', async () => {
-  const wait = deferred();
-  const b = browser({ ...account, respond: (_, data) => data.consent && wait.promise });
+test('unticking the psgdpr box records the withdrawal once and denies', async () => {
+  const withdrawUrl = 'https://shop.example/module/hardalanalytics/withdraw';
+  const b = browser({ config: { savedGrant: true, withdrawUrl }, tagConsent: granted });
+  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_19', checked: false } });
   await flush();
-  assert.equal(b.requests.filter(r => r.data.consent).length, 1);
-  b.win.hrd.consent('denied');
-  wait.resolve({ ok: true, userId: 7 });
+  assert.deepEqual(b.signals, [denied]);
+  assert.deepEqual(b.beacons, [withdrawUrl]);
+  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_19', checked: true } });
   await flush();
-  b.timers.shift().fn();
+  assert.deepEqual(b.beacons, [withdrawUrl]);
+});
+
+test('explicit denial takes priority over saved psgdpr consent', async () => {
+  const b = browser({ config: { ...account.config, savedGrant: true }, consent: denied });
   await flush();
-  assert.deepEqual(b.signals, ['granted', 'denied']);
-  assert.deepEqual([b.identities, b.hits], [[], []]);
+  assert.deepEqual(b.signals, [denied]);
+  assert.deepEqual(b.identities, []);
+});
+
+test('unsuccessful optimistic grant retries before identifying', async () => {
+  let attempts = 0;
+  const b = browser({ ...account, signal(value, state) {
+    state.status = value;
+    return { success: ++attempts > 1 };
+  } });
+  await flush();
+  assert.equal(b.identities.length, 0);
+  b.timers.find(t => t.ms >= 1000).fn();
+  await flush();
+  assert.equal(attempts, 2);
+  assert.equal(b.identities.length, 1);
+});
+
+test('pending grant cannot identify after pagehide or revocation', async () => {
+  for (const hide of [true, false]) {
+    const wait = deferred();
+    const b = browser({ ...account, signal(value, state) {
+      state.status = value;
+      if (value === granted) return wait.promise;
+    } });
+    if (hide) b.hide(true);
+    else b.consent(denied);
+    wait.resolve();
+    await flush();
+    assert.deepEqual(b.identities, []);
+  }
 });
 
 test('continuous grant across bfcache never sends a denial', async () => {
@@ -42,45 +89,7 @@ test('continuous grant across bfcache never sends a denial', async () => {
   await flush();
   assert.equal(b.signals.includes('denied'), false);
   assert.equal(b.state.status, 'granted');
-  assert.equal(b.identities.length, 2);
-});
-
-test('unsuccessful optimistic grant retries after delay and unlocks private requests once', async () => {
-  let attempts = 0;
-  const b = browser({ ...account, signal: () => ({ success: ++attempts > 1 }) });
-  await flush();
-  b.timers.shift().fn();
-  await flush();
-  assert.equal(attempts, 1);
-  assert.equal(b.requests.filter(r => r.data.consent).length, 0);
-  b.timers.find(t => t.ms >= 1000).fn();
-  await flush();
-  assert.equal(attempts, 2);
-  assert.equal(b.requests.filter(r => r.data.consent).length, 1);
-});
-
-test('bfcache suspension blocks pending identification before restoration', async () => {
-  const wait = deferred();
-  const b = browser({ ...account, respond: route => route === 'identity' && wait.promise });
-  await flush();
-  b.hide(true);
-  wait.resolve({ ok: true, userId: 7 });
-  await flush();
-  assert.deepEqual(b.identities, []);
-  assert.deepEqual(b.signals, ['granted']);
-});
-
-test('token refresh rechecks a live CMP grant before identifying the new session', async () => {
-  let expired = false;
-  const b = browser({ ...account, respond(route) {
-    if (route === 'identity' && !expired) {
-      expired = true;
-      return { error: 'token' };
-    }
-  } });
-  await flush();
   assert.equal(b.identities.length, 1);
-  assert.equal(b.state.status, 'granted');
 });
 
 test('a stale grant is corrected while denial is still in flight', async () => {
@@ -100,38 +109,8 @@ test('a stale grant is corrected while denial is still in flight', async () => {
   assert.equal(b.requests.filter(r => r.data.consent).length, 0);
 });
 
-test('queued anonymous events cannot inherit a later grant or a new denial', async () => {
-  for (const revoke of [true, false]) {
-    const b = browser({ late: true, config: { page: 'product', productId: 3 } });
-    await flush();
-    b.consent('granted');
-    if (revoke) b.consent('denied');
-    b.load();
-    await flush();
-    assert.deepEqual(b.names(), []);
-  }
-});
-
-test('a transferred selection cannot be handed off again by a second late page', async () => {
-  const store = new Map([['hardal:shop:select', JSON.stringify({ time: Date.now(), data: { payload } })]]);
-  const next = browser({ store, consent: 'granted', late: true });
-  await flush();
-  assert.equal(store.size, 0);
-  next.hide(false);
-  assert.equal(store.size, 0);
-});
-
-test('identify requires explicit enablement even with a URL and granted consent', async () => {
-  for (const identify of [undefined, false]) {
-    const b = browser({ ...account, config: { identify } });
-    await flush();
-    assert.equal(b.requests.some(r => r.data.consent), false);
-    assert.deepEqual(b.identities, []);
-  }
-});
-
 test('generic acceptance leaves consent unknown until an explicit category decides', async () => {
-  const b = browser({ signedIn: true, consent: { accepted: true }, config: { identify: true, page: 'order' }, cart: cart(1) });
+  const b = browser({ consent: { accepted: true }, config: { page: 'order' }, cart: cart(1) });
   await flush();
   assert.equal(b.scriptsLoaded[0].attrs['data-consent'], undefined);
   assert.deepEqual(b.names(), ['begin_checkout']);
@@ -148,11 +127,11 @@ test('generic acceptance leaves consent unknown until an explicit category decid
   assert.equal(b.requests.some(r => r.data.consent), false);
   b.ps.emit('updateConsent', { accepted: false, detail: { consent: { analytics: true } } });
   await flush();
-  assert.equal(b.scriptsLoaded[0].attrs['data-consent'], 'granted');
+  assert.equal(b.state.status, 'granted');
   b.doc.emit('updateConsent', { detail: { accepted: true, analytics: false } });
   await flush();
   assert.deepEqual(b.signals, ['granted', 'denied']);
-  assert.equal(b.identities.length, 1);
+  assert.equal(b.identities.length, 0);
 });
 
 test('a successful response without tracker confirmation cannot unlock identity', async () => {
@@ -178,7 +157,7 @@ test('cache restore applies a saved string denial before resuming', async () => 
 });
 
 test('psgdpr accepts only Hardal checkbox, CMP events revoke', async () => {
-  const b = browser({ signedIn: true, config: { identify: true } });
+  const b = browser({ config: account.config });
   await flush();
   b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_1', checked: true } });
   assert.deepEqual(b.requests.filter(r => r.data.consent), []);
@@ -194,7 +173,7 @@ test('psgdpr accepts only Hardal checkbox, CMP events revoke', async () => {
   b.ps.emit('updateConsent', { accepted: false, statistics: true });
   await flush();
   assert.equal(b.state.status, granted);
-  assert.equal(b.identities.length, 2);
+  assert.equal(b.identities.length, 1);
   b.ps.emit('updateConsent', { accepted: false });
   assert.equal(b.state.status, denied);
 });
@@ -203,7 +182,7 @@ test('out-of-order grants and denials converge to latest choice', async () => {
   for (const choice of [granted, denied]) {
     const wait = deferred();
     let pause = false;
-    const b = browser({ signedIn: true, config: { identify: true }, signal(value, state) {
+    const b = browser({ config: account.config, signal(value, state) {
       if (pause) return wait.promise.then(() => { state.status = value; });
       state.status = value;
     } });
@@ -211,7 +190,7 @@ test('out-of-order grants and denials converge to latest choice', async () => {
     if (choice === granted) {
       b.consent(granted);
       await flush();
-      b.identities.length = 0;
+      assert.equal(b.identities.length, 1);
     }
     pause = true;
     b.consent(choice === granted ? denied : granted);
@@ -256,3 +235,17 @@ for (const getter of [true, false]) {
     }
   });
 }
+
+test('direct tracker denial while a grant settles prevents identification and retries', async () => {
+  const wait = deferred();
+  const b = browser({ ...account, signal(value, state) {
+    state.status = value;
+    if (value === granted) return wait.promise;
+  } });
+  await b.win.hrd.consent(denied);
+  wait.resolve();
+  await flush();
+  b.timers.forEach(timer => timer.fn());
+  assert.deepEqual(b.signals, [granted, denied]);
+  assert.deepEqual(b.identities, []);
+});
