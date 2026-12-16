@@ -41,6 +41,20 @@ trait HardalStorefront
         return false;
     }
 
+    // The cart ID and order key open the confirmation page without a login. Drop them from the
+    // address before the deferred tracker reads it, so neither the automatic page_view nor the
+    // next page's referrer carries them. A reload then lands on PrestaShop's order history.
+    private function receiptUrlCleanup()
+    {
+        if ($this->pageName() !== 'order-confirmation') {
+            return '';
+        }
+
+        return '<script>(function(){try{var u=new URL(location.href);'
+            . '["id_cart","key","secure_key"].forEach(function(k){u.searchParams.delete(k);});'
+            . 'history.replaceState(history.state,"",u.href);}catch(e){}})();</script>';
+    }
+
     // Only the final server render includes the theme's outbound links.
     public function hookActionOutputHTMLBefore($params)
     {
@@ -48,7 +62,7 @@ trait HardalStorefront
             return;
         }
         $settings = $this->readSettings();
-        $tag = $this->scriptTag->renderIfReady($settings);
+        $tag = $this->scriptTag->renderIfReady($settings, $this->tagConsent);
         if (!$tag || !$this->validator->normalizeSwitch($settings['auto_track'], true)
             || strpos($params['html'], $tag) === false) {
             return;
@@ -63,7 +77,7 @@ trait HardalStorefront
             if (isset($parts['user']) || $this->sensitiveQuery($parts['query'] ?? '', $confirmation, true)
                 || $this->sensitiveQuery(end($fragment))) {
                 $settings['auto_track'] = false;
-                $params['html'] = str_replace($tag, $this->scriptTag->renderIfReady($settings), $params['html']);
+                $params['html'] = str_replace($tag, $this->scriptTag->renderIfReady($settings, $this->tagConsent), $params['html']);
                 return;
             }
         }

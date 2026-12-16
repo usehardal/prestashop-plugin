@@ -36,9 +36,10 @@ function browser(options = {}) {
   const config = {
     cart: options.cart || cart(0), moduleId: 19, page: 'index', ...options.config,
   };
-  const tag = element({ 'data-tenant-id': 'tenant', 'data-source-id': 'source', 'data-auto-track': 'true', 'data-spa': 'true' });
+  const tag = element({ 'data-tenant-id': 'tenant', 'data-source-id': 'source', 'data-auto-track': 'true', 'data-spa': 'true',
+    ...(options.tagConsent ? { 'data-consent': options.tagConsent } : {}) });
   tag.src = 'https://analytics.example/tracker.js';
-  const scriptsLoaded = [tag], requests = [], hits = [], identities = [], writes = [], timers = [], signals = [];
+  const scriptsLoaded = [tag], requests = [], hits = [], identities = [], writes = [], timers = [], signals = [], beacons = [];
   const state = { cart: options.cart || cart(0), status: 'unknown', inputs: {} };
   const doc = {
     ...events(), referrer: options.referrer,
@@ -88,13 +89,14 @@ function browser(options = {}) {
       unobserve() {}
     },
     async fetch(url) { requests.push(url); throw Error('Unexpected request'); },
+    navigator: { sendBeacon(url) { beacons.push(url); return true; } },
   };
   if (!options.late) load();
   const context = vm.createContext({ window: win, document: doc, URL, URLSearchParams, TextEncoder });
   scripts.slice(0, -1).forEach(script => vm.runInContext(script, context));
   options.beforeEvents?.(win);
   vm.runInContext(scripts.at(-1), context);
-  return { win, doc, ps, state, scriptsLoaded, requests, hits, identities, writes, timers, signals, load,
+  return { win, doc, ps, state, scriptsLoaded, requests, hits, identities, writes, timers, signals, beacons, load,
     consent: value => win.HardalPrestashop.consent(value),
     names: () => hits.map(hit => hit[0]),
     hide: persisted => win.emit('pagehide', { persisted }),

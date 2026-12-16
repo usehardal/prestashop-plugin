@@ -1,8 +1,47 @@
 {
   "info": {
     "name": "Hardal PrestaShop storefront",
-    "description": "The module exposes no front controllers. Storefront data is rendered by PrestaShop.",
+    "description": "The module's only front controller records a consent withdrawal. Storefront data is rendered by PrestaShop.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
-  "item": []
+  "item": [
+    {
+      "name": "Record a consent withdrawal",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{shopUrl}}/module/hardalanalytics/withdraw",
+          "host": [
+            "{{shopUrl}}"
+          ],
+          "path": [
+            "module",
+            "hardalanalytics",
+            "withdraw"
+          ]
+        },
+        "description": "Sent with navigator.sendBeacon when a visitor unticks the psgdpr consent box. Stores the withdrawal time in PrestaShop's own visitor cookie, so a psgdpr grant logged before it no longer counts. Returns 204 with no body. Any other method changes nothing."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Withdrawal is accepted without a body', () => {",
+              "  pm.response.to.have.status(204);",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "shopUrl",
+      "value": "https://shop.example"
+    }
+  ]
 }

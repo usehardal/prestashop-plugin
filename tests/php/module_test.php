@@ -457,6 +457,9 @@ $module->context->controller->php_self = 'order-confirmation';
 $_SERVER['QUERY_STRING'] = 'id_cart=13&key=fixture';
 Tools::$values = ['id_cart' => 13, 'key' => 'fixture', 'id_order' => 42];
 $html = $module->hookDisplayHeader([]);
+check(strpos($html, 'history.replaceState') !== false, 'confirmation cleans its address first');
+// The cleanup script names the parameters it removes; check the rest carries none of them.
+$html = preg_replace('~<script>\(function\(\)\{try\{var u=new URL.*?</script>~', '', $html);
 check(strpos($html, 'fixture') === false && strpos($html, 'id_cart') === false
     && strpos($html, 'id_order') === false && configFromHtml($html)['purchase']['transaction_id'] === 'REF',
     'confirmation includes purchase without credentials');

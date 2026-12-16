@@ -13,8 +13,9 @@ test('confirmation preserves the original URL and sends only the server purchase
   assert.deepEqual(browser({ path, config: { page: 'order-confirmation' }, navigation: 'reload' }).hits, []);
 });
 
-test('no front controllers, storage, tracker insertion, overrides or hand-offs', () => {
-  assert.deepEqual(require('../../postman/prestashop.postman_collection.json').item, []);
+test('only the withdraw controller, no storage, tracker insertion, overrides or hand-offs', () => {
+  assert.deepEqual(require('../../postman/prestashop.postman_collection.json').item.map(item => item.name), ['Record a consent withdrawal']);
+  assert.deepEqual(require('node:fs').readdirSync(__dirname + '/../../hardalanalytics/controllers/front').sort(), ['index.php', 'withdraw.php']);
   for (const name of ['cart', 'catalog', 'consent', 'events']) {
     const script = require('node:fs').readFileSync(__dirname + '/../../hardalanalytics/views/js/hardal-' + name + '.js', 'utf8');
     assert.doesNotMatch(script, /sessionStorage|localStorage|\.cookie\b|fetch\(|createElement|replaceState|pendingClicks|lead_id|page_view/);

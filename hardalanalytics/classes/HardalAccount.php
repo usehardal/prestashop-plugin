@@ -109,11 +109,15 @@ trait HardalAccount
         if (!$module || (!$customer && !$guest) || Shop::isFeatureActive() || !Module::isEnabled('psgdpr')) {
             return false;
         }
+        // A withdrawal recorded by the withdraw controller wins over every earlier grant.
+        $denied = (string) ($this->context->cookie->hardalanalytics_denied ?? '');
+        $after = preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $denied)
+            ? ' AND date_add > \'' . $denied . '\'' : '';
         try {
             // LoggerService::REQUEST_TYPE_CONSENT_COLLECTING
             return (bool) Db::getInstance()->getValue('SELECT 1 FROM `' . _DB_PREFIX_ . 'psgdpr_log`
                 WHERE request_type = 1 AND id_module = ' . $module . ' AND id_customer = ' . $customer
-                . ' AND id_guest = ' . $guest
+                . ' AND id_guest = ' . $guest . $after
                 . ' AND EXISTS (SELECT 1 FROM `' . _DB_PREFIX_ . 'psgdpr_consent`
                     WHERE id_module = ' . $module . ' AND active = 1)', false);
         } catch (Throwable $error) {

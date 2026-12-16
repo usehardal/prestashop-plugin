@@ -57,6 +57,9 @@ class Hardalanalytics extends Module
     /** @var bool */
     private $pendingConfig = false;
 
+    /** A stored grant starts the tracker granted, so it needs no consent call on every page. */
+    private $tagConsent;
+
     public function __construct()
     {
         $this->name = 'hardalanalytics';
@@ -195,7 +198,8 @@ class Hardalanalytics extends Module
             return '';
         }
 
-        $tag = $this->scriptTag->renderIfReady($ready['settings']);
+        $this->tagConsent = $this->savedGrant() ? 'granted' : null;
+        $tag = $this->scriptTag->renderIfReady($ready['settings'], $this->tagConsent);
         if ($tag === '') {
             return '';
         }
@@ -212,7 +216,7 @@ class Hardalanalytics extends Module
         } else {
             $config = $this->renderConfig();
         }
-        $html = $tag . $config;
+        $html = $this->receiptUrlCleanup() . $tag . $config;
         foreach (['cart', 'consent', 'catalog', 'events'] as $script) {
             $url = $this->scriptTag->escape($this->eventsScriptUrl($script));
             $html .= '<script defer src="' . $url . '"></script>';
@@ -425,7 +429,8 @@ class Hardalanalytics extends Module
         $account = $this->consumeAccountEvent();
         $config = [
             'moduleId' => (int) $this->id,
-            'savedGrant' => $this->savedGrant(),
+            'savedGrant' => $this->tagConsent === 'granted',
+            'withdrawUrl' => $this->context->link->getModuleLink($this->name, 'withdraw', [], true),
             'accountEvent' => $account,
             'identity' => $account ? $this->buildIdentity() : null,
             'page' => $page,

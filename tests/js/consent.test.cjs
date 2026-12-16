@@ -25,6 +25,26 @@ for (const accountEvent of ['login', 'sign_up']) {
   });
 }
 
+test('a tracker started with the stored grant gets no consent call and still identifies', async () => {
+  const b = browser({ config: { ...account.config, savedGrant: true }, tagConsent: granted });
+  b.ps.emit('login');
+  await flush();
+  assert.deepEqual(b.signals, []);
+  assert.equal(b.identities.length, 1);
+});
+
+test('unticking the psgdpr box records the withdrawal once and denies', async () => {
+  const withdrawUrl = 'https://shop.example/module/hardalanalytics/withdraw';
+  const b = browser({ config: { savedGrant: true, withdrawUrl }, tagConsent: granted });
+  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_19', checked: false } });
+  await flush();
+  assert.deepEqual(b.signals, [denied]);
+  assert.deepEqual(b.beacons, [withdrawUrl]);
+  b.doc.emit('change', { target: { id: 'psgdpr_consent_checkbox_19', checked: true } });
+  await flush();
+  assert.deepEqual(b.beacons, [withdrawUrl]);
+});
+
 test('explicit denial takes priority over saved psgdpr consent', async () => {
   const b = browser({ config: { ...account.config, savedGrant: true }, consent: denied });
   await flush();

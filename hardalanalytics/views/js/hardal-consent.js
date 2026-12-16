@@ -103,6 +103,13 @@ window.HardalConsent = function (win, config) {
   function sync() {
     if (!active || !tracker || typeof tracker.consent !== 'function') return;
     var stamp = version;
+    // The tag already started the tracker with this choice. Only before any consent call:
+    // later a matching status can be an optimistic one awaiting its response.
+    if (decision && !attempt && applied !== stamp && readConsent(tracker) === decision) {
+      applied = stamp;
+      identify();
+      return;
+    }
     if (decision && retrying !== stamp && applied !== stamp) {
       applied = stamp;
       var current = ++attempt;
@@ -160,6 +167,10 @@ window.HardalConsent = function (win, config) {
   win.document.addEventListener('change', function (event) {
     if (config.moduleId && event.target.id === 'psgdpr_consent_checkbox_' + config.moduleId) {
       consent(event.target.checked ? 'granted' : 'denied');
+      // psgdpr never records a refusal; record it so the stored grant does not return.
+      if (!event.target.checked && config.withdrawUrl && win.navigator && win.navigator.sendBeacon) {
+        try { win.navigator.sendBeacon(config.withdrawUrl); } catch (error) {}
+      }
     }
   });
   return {

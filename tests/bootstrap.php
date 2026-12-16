@@ -249,6 +249,11 @@ class Link
     {
         return 'index.php?controller=' . $controller;
     }
+
+    public function getModuleLink($module, $controller, $params = [], $ssl = null)
+    {
+        return 'https://shop.example/module/' . $module . '/' . $controller;
+    }
 }
 
 class HelperForm
@@ -568,6 +573,7 @@ class HardalTestCookie
 {
     public $session_id = '';
     public $id_guest;
+    public $hardalanalytics_denied;
     public $writes = 0;
 
     public function write()

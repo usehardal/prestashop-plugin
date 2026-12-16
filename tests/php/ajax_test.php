@@ -56,8 +56,19 @@ $customer->logged = false;
 $cookie->id_guest = 23;
 check(renderedConfig(new Hardalanalytics())['savedGrant'], 'saved guest grant');
 check(strpos(end($db->sql), 'id_customer = 0 AND id_guest = 23') !== false, 'guest filtered');
+$module = new Hardalanalytics();
+check(strpos($module->hookDisplayHeader([]), 'data-consent="granted"') !== false, 'a stored grant starts the tracker granted');
+$cookie->hardalanalytics_denied = '2026-12-16 10:00:00';
+renderedConfig(new Hardalanalytics());
+check(strpos(end($db->sql), "AND date_add > '2026-12-16 10:00:00'") !== false, 'a recorded withdrawal only lets a later grant count');
+$cookie->hardalanalytics_denied = "x' OR 1=1";
+renderedConfig(new Hardalanalytics());
+check(strpos(end($db->sql), 'OR 1=1') === false, 'a malformed withdrawal value never reaches SQL');
+unset($cookie->hardalanalytics_denied);
+check_eq(renderedConfig(new Hardalanalytics())['withdrawUrl'], 'https://shop.example/module/hardalanalytics/withdraw', 'withdraw URL in page data');
 $db->grant = false;
 check(!renderedConfig(new Hardalanalytics())['savedGrant'], 'missing record leaves consent unknown');
+check(strpos((new Hardalanalytics())->hookDisplayHeader([]), 'data-consent') === false, 'no stored grant leaves the tag without consent');
 Shop::$multishop = true;
 
 $module = configuredModule();
@@ -106,6 +117,16 @@ check_eq($module->servePurchase(13, 'fixture')['transaction_id'], 'REF', 'guest 
 check(!$module->servePurchase(13, 'fixture'), 'purchase served once');
 Configuration::updateValue(Hardalanalytics::KEY_SOURCE, '33333333-3333-4333-8333-333333333333');
 check($module->servePurchase(13, 'fixture') !== null, 'purchase guard scoped to destination');
+
+$module = configuredModule();
+$module->context->controller->php_self = 'order-confirmation';
+$header = $module->hookDisplayHeader([]);
+$cleanup = strpos($header, 'history.replaceState');
+check($cleanup !== false && $cleanup < strpos($header, '/tracker.js'),
+    'confirmation drops the receipt parameters from the address before the tracker loads');
+check(strpos($header, '"id_cart","key","secure_key"') !== false, 'cart ID and order key are both removed');
+$module = configuredModule();
+check(strpos($module->hookDisplayHeader([]), 'replaceState') === false, 'other pages keep their address');
 
 foreach (['password', 'password-reset'] as $page) {
     $module = configuredModule();
