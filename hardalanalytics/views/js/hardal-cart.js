@@ -117,6 +117,12 @@ window.HardalCart = function (win, config, send, ready, impressions) {
     }
     if (event.target.closest && event.target.closest('#payment-confirmation, #checkout-payment-step')) payment();
   }, true);
+  // A page restored from the back/forward cache holds the cart as it was when the visitor
+  // left; it may have changed since. Measure from the next server snapshot instead.
+  win.addEventListener('pageshow', function (event) {
+    if (event.persisted) previous = null;
+  });
+
   ready(function (ps) {
     ps.on('updatedDeliveryForm', function (event) {
       if (event && event.resp && event.resp.hardal) previous = event.resp.hardal;

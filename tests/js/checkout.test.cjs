@@ -129,6 +129,18 @@ test('core payment methods send translated labels', async () => {
   }
 });
 
+test('a page restored from bfcache does not measure against its stale cart', () => {
+  const b = browser({ cart: cart(1) });
+  b.hide(true);
+  b.show();
+  // Two units were added on another page; reducing the real quantity from 3 to 2 here.
+  b.ps.emit('updateCart', { resp: { hardal: cart(2), id_product: 3, id_product_attribute: 7, quantity: 2 } });
+  assert.deepEqual(b.names(), []);
+  b.ps.emit('updateCart', { resp: { hardal: cart(1), id_product: 3, id_product_attribute: 7, quantity: 1 } });
+  assert.deepEqual(b.names(), ['remove_from_cart']);
+  assert.equal(b.hits[0][1].items[0].quantity, 1);
+});
+
 test('unavailable baseline suppresses ambiguous changes and a later valid update recovers', () => {
   const b = browser({ cart: { ok: false, empty: false, keys: null } });
   for (const quantity of [2, 3]) {
