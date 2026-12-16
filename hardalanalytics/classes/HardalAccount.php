@@ -24,13 +24,14 @@ trait HardalAccount
     private function accountScope()
     {
         $session = (int) ($this->context->cookie->session_id ?? 0);
-        if (!$session || !$this->signedIn()) {
+        $customer = $this->context->customer;
+        if (!$session || empty($customer->id) || !empty($customer->is_guest)) {
             return [];
         }
 
         return [
             'id_shop' => (int) $this->context->shop->id,
-            'id_customer' => (int) $this->context->customer->id,
+            'id_customer' => (int) $customer->id,
             'id_session' => $session,
         ];
     }
@@ -38,7 +39,10 @@ trait HardalAccount
     private function rememberAccount($registration)
     {
         try {
-            if (!$this->shouldOutput() || !($scope = $this->accountScope())) {
+            // PS9 can cache the old CustomerSession in Cookie::getSession() across
+            // updateCustomer(). Validate isLogged() on the rendering request.
+            if (!$this->shouldOutput() || empty($this->context->customer->logged)
+                || !($scope = $this->accountScope())) {
                 return;
             }
             $previous = $this->pendingAccount ?? $_SESSION['hardalanalytics_account'][$scope['id_shop']] ?? null;
@@ -85,7 +89,7 @@ trait HardalAccount
         }
         $shop = $scope['id_shop'];
         $row = $_SESSION['hardalanalytics_account'][$shop] ?? null;
-        if (!$row || $row['scope'] !== $scope) {
+        if (!$row || $row['scope'] !== $scope || !$this->signedIn()) {
             return null;
         }
         unset($_SESSION['hardalanalytics_account'][$shop]);
