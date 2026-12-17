@@ -3,6 +3,8 @@ window.HardalCart = function (win, config, send, ready, impressions) {
   var previous = config.cart;
   var carrier;
   var choices = {};
+  var updates = Promise.resolve();
+  var waiting = 0;
   var initial = impressions && (config.page === 'order' || config.page === 'cart');
 
   if (config.page === 'order' && doc.referrer) {
@@ -131,13 +133,31 @@ window.HardalCart = function (win, config, send, ready, impressions) {
       carrier = null;
       choice(selected, true);
     });
-    ps.on('updateCart', function (event) {
-      if (!event) return;
-      var resp = event.resp || {};
+    function cartUpdate(event, resp) {
+      resp = resp || {};
       if (resp.success === false || resp.hasError) return;
       var warning = resp.success === true && typeof resp.errors === 'string';
       if (!warning && resp.errors && resp.errors.length) return;
-      update(event);
+      update(Object.assign({}, event, { resp }));
+    }
+    ps.on('updateCart', function (event) {
+      if (!event) return;
+      var resp = event.resp;
+      // Hummingbird's line deletion passes its unread fetch Response, not the JSON body.
+      if (resp && typeof resp.clone === 'function' && typeof resp.json === 'function') {
+        try {
+          resp = resp.ok ? resp.clone().json().catch(function () { return { success: false }; }) : { success: false };
+        } catch (error) {
+          // Another script read the body first: the cart changed, but not measurably.
+          resp = {};
+        }
+      } else if (!waiting) return cartUpdate(event, resp);
+      // Keep later theme updates in order while a deletion body is read.
+      waiting++;
+      updates = updates.then(function () { return resp; }).then(function (body) {
+        waiting--;
+        cartUpdate(event, body);
+      }).catch(function () { /* One bad update must not stop the queue. */ });
     });
   });
 };

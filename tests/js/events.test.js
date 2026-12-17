@@ -100,6 +100,46 @@ test('Classic and Hummingbird successful deltas use customized lines and server 
   ]);
 });
 
+test('Hummingbird line deletion reads its unread fetch response and keeps later changes tracked', async () => {
+  const b = browser({ cart: cart(2) });
+  await flush();
+  const deletion = { linkAction: 'delete-from-cart', idProduct: '3', idProductAttribute: '7', idCustomization: '0' };
+  b.ps.emit('updateCart', { reason: deletion, resp: new Response(JSON.stringify({ success: true, hardal: cart(0) })) });
+  // A change that arrives while the deletion body is still being read is measured after it.
+  b.ps.emit('updateCart', { reason: { idProduct: 3, idProductAttribute: 7 },
+    resp: { hardal: cart(1), success: true, id_product: 3, id_product_attribute: 7, quantity: 1 } });
+  await flush();
+  b.ps.emit('updateCart', { reason: deletion, resp: new Response('{"success":false}') });
+  b.ps.emit('updateCart', { reason: deletion, resp: new Response('<html>', { status: 500 }) });
+  await flush();
+  // Failed deletions keep the baseline, so the next change is still measured.
+  b.ps.emit('updateCart', { reason: { idProduct: 3, idProductAttribute: 7 },
+    resp: { hardal: cart(3), success: true, id_product: 3, id_product_attribute: 7, quantity: 3 } });
+  await flush();
+  assert.deepEqual(b.hits.map(([name, p]) => [name, p.items[0].quantity]), [
+    ['remove_from_cart', 2], ['add_to_cart', 1], ['add_to_cart', 2],
+  ]);
+});
+
+test('Hummingbird deletion queue survives a broken snapshot and an already read body', async () => {
+  const b = browser({ cart: cart(2) });
+  await flush();
+  const deletion = { linkAction: 'delete-from-cart', idProduct: '3', idProductAttribute: '7' };
+  const broken = { ...cart(0), ok: true, empty: false, keys: null };
+  b.ps.emit('updateCart', { reason: deletion, resp: new Response(JSON.stringify({ success: true, hardal: broken })) });
+  const read = new Response('{"success":true}');
+  await read.text();
+  b.ps.emit('updateCart', { reason: deletion, resp: read });
+  b.ps.emit('updateCart', { reason: { idProduct: 3, idProductAttribute: 7 },
+    resp: { hardal: cart(1), success: true, id_product: 3, id_product_attribute: 7, quantity: 1 } });
+  await flush();
+  // Without a measurable baseline the first change is skipped; the next one is tracked.
+  b.ps.emit('updateCart', { reason: { idProduct: 3, idProductAttribute: 7 },
+    resp: { hardal: cart(2), success: true, id_product: 3, id_product_attribute: 7, quantity: 2 } });
+  await flush();
+  assert.deepEqual(b.hits.map(([name, p]) => [name, p.items[0].quantity]), [['add_to_cart', 1]]);
+});
+
 test('skips ambiguous baseline, mismatched response and failed changes', async () => {
   const b = browser({ cart: cart(2) });
   b.ps.emit('updateCart', { resp: { hardal: b.state.cart, id_product: 3, quantity: 2 } });
