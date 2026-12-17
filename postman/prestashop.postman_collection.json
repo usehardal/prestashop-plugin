@@ -71,7 +71,7 @@
             }
           ]
         },
-        "description": "Sent with navigator.sendBeacon when a visitor submits a form with Hardal's psgdpr consent box ticked. psgdpr 1.4.4 loses its own log request, so this writes the psgdpr_log consent row for Hardal and the session's customer or guest. The row is logged after any stored withdrawal, so it counts on later pages; the visitor cookie is not changed. Nothing is recorded for a cross-site request, in multishop, without psgdpr, or without a customer or guest in the session. `ajax=1` makes PrestaShop run the ajax response. Returns 204 with no body. Any other method changes nothing."
+        "description": "Sent with navigator.sendBeacon when a visitor submits a form with Hardal's psgdpr consent box ticked. psgdpr 1.4.4 loses its own log request, so this writes the psgdpr_log consent row for Hardal and the session's customer or guest. The row is logged after any stored withdrawal, so it counts on later pages; the visitor cookie is not changed. Nothing is recorded for a cross-site request, in multishop, without psgdpr, with psgdpr 1.4.5 or later (which logs the grant itself), or without a customer or guest in the session. `ajax=1` makes PrestaShop run the ajax response. Returns 204 with no body. Any other method changes nothing."
       },
       "event": [
         {

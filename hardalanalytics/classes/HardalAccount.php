@@ -110,13 +110,15 @@ trait HardalAccount
             return false;
         }
         try {
-            // GDPRLog is autoloaded by psgdpr's own module file.
-            if (!class_exists('GDPRLog')) {
-                Module::getInstanceByName('psgdpr');
+            // Loading psgdpr autoloads GDPRLog. From 1.4.5 psgdpr logs the theme's request
+            // itself (PrestaShop/psgdpr#256), so only older versions need this row.
+            $psgdpr = Module::getInstanceByName('psgdpr');
+            if (!$psgdpr || version_compare((string) $psgdpr->version, '1.4.5', '>=') || !class_exists('GDPRLog')) {
+                return false;
             }
             // The row is logged after any recorded withdrawal, so savedGrant() counts it.
             // The cookie stays untouched: this beacon races the form's own response.
-            return class_exists('GDPRLog') && (bool) GDPRLog::addLog($customer, 'consent', $module, $guest);
+            return (bool) GDPRLog::addLog($customer, 'consent', $module, $guest);
         } catch (Throwable $error) {
             return false;
         }

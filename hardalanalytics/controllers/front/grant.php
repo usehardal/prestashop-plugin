@@ -7,7 +7,8 @@ if (!defined('_PS_VERSION_')) {
 /**
  * Records a grant from Hardal's psgdpr checkbox when its form is submitted. psgdpr 1.4.4
  * posts its own AddLog request with ajax=true to a controller that only logs in display(),
- * so PrestaShop runs no logging code and the grant is lost on the next page.
+ * so PrestaShop runs no logging code and the grant is lost on the next page. From 1.4.5
+ * psgdpr logs that request itself and this controller records nothing.
  */
 class HardalanalyticsGrantModuleFrontController extends ModuleFrontController
 {

@@ -91,8 +91,13 @@ check(!(new Hardalanalytics())->recordGrant(), 'no visitor, no grant');
 $cookie->id_guest = $guest;
 Shop::$multishop = true;
 check(!(new Hardalanalytics())->recordGrant(), 'no grant in multishop, matching the saved-grant lookup');
-check_eq(count(GDPRLog::$logs), $count, 'refused grants write nothing');
 Shop::$multishop = false;
+foreach (['1.4.5', '1.4.6', '2.0.1'] as $version) {
+    Module::$psgdprVersion = $version;
+    check(!(new Hardalanalytics())->recordGrant(), 'no Hardal grant row with psgdpr ' . $version);
+}
+Module::$psgdprVersion = '1.4.4';
+check_eq(count(GDPRLog::$logs), $count, 'refused grants write nothing');
 
 require_once dirname(__DIR__, 2) . '/hardalanalytics/controllers/front/grant.php';
 $grant = new HardalanalyticsGrantModuleFrontController();

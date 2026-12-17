@@ -37,7 +37,7 @@ For example, place this Smarty snippet inside the consent form, replacing 19 wit
 {hook h="displayGDPRConsent" id_module=19}
 ```
 
-Checking or unchecking that box calls the standard `hrd.consent` with `granted` or `denied`. Submitting the form with the box ticked records the grant in `psgdpr_log` with one same-origin request to the module’s `grant` controller, because `psgdpr` 1.4.4 drops its own log request. On later pages, Hardal checks only the matching module and signed-in customer or anonymous PrestaShop guest in `psgdpr_log`. It never uses IP addresses or pre-checks the box. In multishop, the log lacks a shop ID, so only live choices apply. A page with a saved grant starts the tracker with consent `granted`, so it sends no extra consent call. Unchecking the box denies at once and records the withdrawal time in PrestaShop’s own visitor cookie with one request to the module’s `withdraw` controller. From then on only a grant logged after that time counts, so the old grant does not come back on later pages. A withdrawal applies to that browser.
+Checking or unchecking that box calls the standard `hrd.consent` with `granted` or `denied`. Submitting the form with the box ticked records the grant in `psgdpr_log`. `psgdpr` 1.4.5 and later log it themselves. With `psgdpr` 1.4.4 and earlier, which drop that log request, Hardal sends one same-origin request to the module’s `grant` controller to log it. On later pages, Hardal checks only the matching module and signed-in customer or anonymous PrestaShop guest in `psgdpr_log`. It never uses IP addresses or pre-checks the box. In multishop, the log lacks a shop ID, so only live choices apply. A page with a saved grant starts the tracker with consent `granted`, so it sends no extra consent call. Unchecking the box denies at once and records the withdrawal time in PrestaShop’s own visitor cookie with one request to the module’s `withdraw` controller. From then on only a grant logged after that time counts, so the old grant does not come back on later pages. A withdrawal applies to that browser.
 
 With no decision, consent stays `unknown` and anonymous events continue. The module omits `data-consent` and leaves the tracker’s earlier decision alone. Only the string `"granted"` grants consent in `hrd.consent()`.
 
@@ -87,7 +87,7 @@ Purchases include `transaction_id` (order reference), `value`, `currency`, `tax`
 
 ## Known limitations
 
-- v1 officially supports only the PrestaShop GDPR module (`psgdpr`). Other consent tools are out of scope.
+- v1 officially supports only the PrestaShop GDPR module (`psgdpr`) 1.x. Other consent tools are out of scope. Hardal does not record grants for `psgdpr` 2.x, which has no `GDPRLog`, so there a grant may apply only on the page where it is given.
 - `refund` — Not sent by the module in v1. Send refunds through the Hardal API. Credit slips are created in the back office where no tracker runs.
 - Login and registration require PrestaShop’s PHP session and the theme’s `displayBeforeBodyClosingTag` hook. Each successful login, including a login after logout in the same window, records a fresh one-time event. The next eligible render within ten minutes must verify the signed-in customer, shop and customer session before consuming the event. Registration takes precedence if both hooks run.
 - Theme updates must pass through the native PrestaShop response data. A heart icon change alone does not confirm a wishlist addition. Checkout choices are deduplicated within the current page only.
