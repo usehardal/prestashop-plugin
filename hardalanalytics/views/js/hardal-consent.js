@@ -173,6 +173,15 @@ window.HardalConsent = function (win, config) {
       }
     }
   });
+  // psgdpr 1.4.4 loses its own log request, so record the grant when the form is submitted.
+  win.document.addEventListener('submit', function (event) {
+    var form = event.target;
+    var box = config.moduleId && form && form.querySelector &&
+      form.querySelector('#psgdpr_consent_checkbox_' + config.moduleId);
+    if (box && box.checked && config.grantUrl && win.navigator && win.navigator.sendBeacon) {
+      try { win.navigator.sendBeacon(config.grantUrl); } catch (error) {}
+    }
+  }, true);
   return {
     consent, consentEvent, sync, allowed,
     pause: function () {

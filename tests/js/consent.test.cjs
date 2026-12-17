@@ -45,6 +45,17 @@ test('unticking the psgdpr box records the withdrawal once and denies', async ()
   assert.deepEqual(b.beacons, [withdrawUrl]);
 });
 
+test('submitting a form with the ticked psgdpr box records the grant', async () => {
+  const grantUrl = 'https://shop.example/module/hardalanalytics/grant';
+  const b = browser({ config: { grantUrl } });
+  const form = checked => ({ querySelector: selector => selector === '#psgdpr_consent_checkbox_19' ? { checked } : null });
+  b.doc.emit('submit', { target: form(false) });
+  b.doc.emit('submit', { target: { querySelector: () => null } });
+  assert.deepEqual(b.beacons, []);
+  b.doc.emit('submit', { target: form(true) });
+  assert.deepEqual(b.beacons, [grantUrl]);
+});
+
 test('explicit denial takes priority over saved psgdpr consent', async () => {
   const b = browser({ config: { ...account.config, savedGrant: true }, consent: denied });
   await flush();
