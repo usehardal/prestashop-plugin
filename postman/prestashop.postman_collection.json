@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Hardal PrestaShop storefront",
-    "description": "The module's only front controller records a consent withdrawal. Storefront data is rendered by PrestaShop.",
+    "description": "The module's two front controllers record a consent withdrawal and a consent grant. Storefront data is rendered by PrestaShop.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -36,6 +36,50 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Withdrawal is accepted without a body', () => {",
+              "  pm.response.to.have.status(204);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Record a consent grant",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Sec-Fetch-Site",
+            "value": "same-origin",
+            "description": "Browsers send this. Without it the request must carry an Origin matching the shop host; otherwise nothing is recorded."
+          }
+        ],
+        "url": {
+          "raw": "{{shopUrl}}/module/hardalanalytics/grant?ajax=1",
+          "host": [
+            "{{shopUrl}}"
+          ],
+          "path": [
+            "module",
+            "hardalanalytics",
+            "grant"
+          ],
+          "query": [
+            {
+              "key": "ajax",
+              "value": "1"
+            }
+          ]
+        },
+        "description": "Sent with navigator.sendBeacon when a visitor submits a form with Hardal's psgdpr consent box ticked. psgdpr 1.4.4 loses its own log request, so this writes the psgdpr_log consent row for Hardal and the session's customer or guest. The row is logged after any stored withdrawal, so it counts on later pages; the visitor cookie is not changed. Nothing is recorded for a cross-site request, in multishop, without psgdpr, with psgdpr 1.4.5 or later (which logs the grant itself), or without a customer or guest in the session. `ajax=1` makes PrestaShop run the ajax response. Returns 204 with no body. Any other method changes nothing."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Grant is accepted without a body', () => {",
               "  pm.response.to.have.status(204);",
               "});"
             ]

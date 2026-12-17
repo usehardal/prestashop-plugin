@@ -45,6 +45,40 @@ test('unticking the psgdpr box records the withdrawal once and denies', async ()
   assert.deepEqual(b.beacons, [withdrawUrl]);
 });
 
+test('submitting a form with the ticked psgdpr box records the grant', async () => {
+  const grantUrl = 'https://shop.example/module/hardalanalytics/grant';
+  const b = browser({ config: { grantUrl } });
+  const form = checked => ({ querySelector: selector => selector === '#psgdpr_consent_checkbox_19' ? { checked } : null });
+  b.doc.emit('submit', { target: form(false) });
+  b.doc.emit('submit', { target: { querySelector: () => null } });
+  assert.deepEqual(b.beacons, []);
+  b.doc.emit('submit', { target: form(true) });
+  assert.deepEqual(b.beacons, [grantUrl]);
+});
+
+test('a withdrawal after a grant from the same page is sent again after the grant', async () => {
+  const grantUrl = 'https://shop.example/module/hardalanalytics/grant';
+  const withdrawUrl = 'https://shop.example/module/hardalanalytics/withdraw';
+  const b = browser({ config: { grantUrl, withdrawUrl } });
+  const box = checked => ({ target: { id: 'psgdpr_consent_checkbox_19', checked } });
+  const form = { target: { querySelector: () => ({ checked: true }) } };
+  b.doc.emit('change', box(false));
+  assert.equal(b.timers.filter(t => t.ms === 2000).length, 0, 'no grant from this page, no repeat');
+  b.doc.emit('change', box(true));
+  b.doc.emit('submit', form);
+  b.doc.emit('change', box(false));
+  b.timers.filter(t => t.ms === 2000).forEach(t => t.fn());
+  assert.deepEqual(b.beacons, [withdrawUrl, grantUrl, withdrawUrl, withdrawUrl]);
+  b.timers.length = 0;
+  b.doc.emit('change', box(true));
+  b.doc.emit('submit', form);
+  b.doc.emit('change', box(false));
+  b.doc.emit('change', box(true));
+  b.doc.emit('submit', form);
+  b.timers.filter(t => t.ms === 2000).forEach(t => t.fn());
+  assert.deepEqual(b.beacons.slice(4), [grantUrl, withdrawUrl, grantUrl], 'a newer grant cancels the repeat');
+});
+
 test('explicit denial takes priority over saved psgdpr consent', async () => {
   const b = browser({ config: { ...account.config, savedGrant: true }, consent: denied });
   await flush();

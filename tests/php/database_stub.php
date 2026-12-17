@@ -99,3 +99,23 @@ class Shop
         self::$contexts[] = [$scope, $id];
     }
 }
+
+class GDPRLog
+{
+    public static $logs = [];
+    public static $result = true;
+
+    public static function addLog($id_customer, $request_type, $id_module, $id_guest = 0, $value = null)
+    {
+        if (self::$result) {
+            self::$logs[] = [$id_customer, $request_type, $id_module, $id_guest];
+        }
+
+        return self::$result;
+    }
+}
+
+class ModuleFrontController
+{
+    public $module;
+}

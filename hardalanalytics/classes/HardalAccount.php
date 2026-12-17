@@ -100,6 +100,30 @@ trait HardalAccount
         return $row['registration'] ? 'sign_up' : 'login';
     }
 
+    // Writes the psgdpr_log row that psgdpr itself would write for the session's visitor.
+    public function recordGrant()
+    {
+        $module = (int) $this->id;
+        $customer = $this->signedIn() ? (int) $this->context->customer->id : 0;
+        $guest = $customer ? 0 : (int) ($this->context->cookie->id_guest ?? 0);
+        if (!$module || (!$customer && !$guest) || Shop::isFeatureActive() || !Module::isEnabled('psgdpr')) {
+            return false;
+        }
+        try {
+            // Loading psgdpr autoloads GDPRLog. From 1.4.5 psgdpr logs the theme's request
+            // itself (PrestaShop/psgdpr#256), so only older versions need this row.
+            $psgdpr = Module::getInstanceByName('psgdpr');
+            if (!$psgdpr || version_compare((string) $psgdpr->version, '1.4.5', '>=') || !class_exists('GDPRLog')) {
+                return false;
+            }
+            // The row is logged after any recorded withdrawal, so savedGrant() counts it.
+            // The cookie stays untouched: this beacon races the form's own response.
+            return (bool) GDPRLog::addLog($customer, 'consent', $module, $guest);
+        } catch (Throwable $error) {
+            return false;
+        }
+    }
+
     private function savedGrant()
     {
         $module = (int) $this->id;

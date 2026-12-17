@@ -164,15 +164,36 @@ window.HardalConsent = function (win, config) {
     target.addEventListener('cookieConsent', consentEvent);
     target.addEventListener('updateConsent', consentEvent);
   });
+  var grantSent = false;
+  var choice = 0;
+  function beacon(url) {
+    if (!url || !win.navigator || !win.navigator.sendBeacon) return false;
+    try { return win.navigator.sendBeacon(url); } catch (error) { return false; }
+  }
   win.document.addEventListener('change', function (event) {
     if (config.moduleId && event.target.id === 'psgdpr_consent_checkbox_' + config.moduleId) {
+      var current = ++choice;
       consent(event.target.checked ? 'granted' : 'denied');
       // psgdpr never records a refusal; record it so the stored grant does not return.
-      if (!event.target.checked && config.withdrawUrl && win.navigator && win.navigator.sendBeacon) {
-        try { win.navigator.sendBeacon(config.withdrawUrl); } catch (error) {}
+      if (!event.target.checked && beacon(config.withdrawUrl) && grantSent) {
+        // The server times both requests on arrival. A grant from this page may still
+        // be in flight, so record the withdrawal again once it has surely landed.
+        win.setTimeout(function () {
+          if (current === choice) beacon(config.withdrawUrl);
+        }, 2000);
       }
     }
   });
+  // psgdpr 1.4.4 loses its own log request, so record the grant when the form is submitted.
+  win.document.addEventListener('submit', function (event) {
+    var form = event.target;
+    var box = config.moduleId && form && form.querySelector &&
+      form.querySelector('#psgdpr_consent_checkbox_' + config.moduleId);
+    if (box && box.checked && beacon(config.grantUrl)) {
+      choice++;
+      grantSent = true;
+    }
+  }, true);
   return {
     consent, consentEvent, sync, allowed,
     pause: function () {

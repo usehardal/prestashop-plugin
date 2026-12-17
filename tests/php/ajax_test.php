@@ -66,8 +66,60 @@ renderedConfig(new Hardalanalytics());
 check(strpos(end($db->sql), 'OR 1=1') === false, 'a malformed withdrawal value never reaches SQL');
 unset($cookie->hardalanalytics_denied);
 check_eq(renderedConfig(new Hardalanalytics())['withdrawUrl'], 'https://shop.example/module/hardalanalytics/withdraw?ajax=1', 'withdraw URL asks PrestaShop for the ajax response');
+check_eq(renderedConfig(new Hardalanalytics())['grantUrl'], 'https://shop.example/module/hardalanalytics/grant?ajax=1', 'grant URL asks PrestaShop for the ajax response');
 $db->grant = false;
 check(!renderedConfig(new Hardalanalytics())['savedGrant'], 'missing record leaves consent unknown');
+
+GDPRLog::$logs = [];
+$cookie->hardalanalytics_denied = '2026-12-16 10:00:00';
+$writes = $cookie->writes;
+check((new Hardalanalytics())->recordGrant(), 'guest grant recorded');
+check_eq(GDPRLog::$logs, [[0, 'consent', 19, 23]], 'guest grant logged for this module and guest only');
+check_eq([$cookie->hardalanalytics_denied, $cookie->writes], ['2026-12-16 10:00:00', $writes], 'a grant leaves the visitor cookie alone');
+$customer->logged = true;
+check((new Hardalanalytics())->recordGrant(), 'customer grant recorded');
+check_eq(end(GDPRLog::$logs), [7, 'consent', 19, 0], 'customer grant logged without the guest');
+$customer->logged = false;
+GDPRLog::$result = false;
+check(!(new Hardalanalytics())->recordGrant(), 'failed log reports no grant');
+GDPRLog::$result = true;
+unset($cookie->hardalanalytics_denied);
+$guest = $cookie->id_guest;
+$cookie->id_guest = 0;
+$count = count(GDPRLog::$logs);
+check(!(new Hardalanalytics())->recordGrant(), 'no visitor, no grant');
+$cookie->id_guest = $guest;
+Shop::$multishop = true;
+check(!(new Hardalanalytics())->recordGrant(), 'no grant in multishop, matching the saved-grant lookup');
+Shop::$multishop = false;
+foreach (['1.4.5', '1.4.6', '2.0.1'] as $version) {
+    Module::$psgdprVersion = $version;
+    check(!(new Hardalanalytics())->recordGrant(), 'no Hardal grant row with psgdpr ' . $version);
+}
+Module::$psgdprVersion = '1.4.4';
+check_eq(count(GDPRLog::$logs), $count, 'refused grants write nothing');
+
+require_once dirname(__DIR__, 2) . '/hardalanalytics/controllers/front/grant.php';
+$grant = new HardalanalyticsGrantModuleFrontController();
+$grant->module = new Hardalanalytics();
+$server = $_SERVER;
+foreach ([
+    'same-origin fetch metadata' => [['REQUEST_METHOD' => 'POST', 'HTTP_SEC_FETCH_SITE' => 'same-origin'], 1],
+    'cross-site fetch metadata' => [['REQUEST_METHOD' => 'POST', 'HTTP_SEC_FETCH_SITE' => 'cross-site', 'HTTP_ORIGIN' => 'https://shop.example'], 0],
+    'matching origin without fetch metadata' => [['REQUEST_METHOD' => 'POST', 'HTTP_ORIGIN' => 'https://SHOP.example'], 1],
+    'same-site fetch metadata' => [['REQUEST_METHOD' => 'POST', 'HTTP_SEC_FETCH_SITE' => 'same-site', 'HTTP_ORIGIN' => 'https://shop.example'], 0],
+    'foreign origin' => [['REQUEST_METHOD' => 'POST', 'HTTP_ORIGIN' => 'https://evil.example'], 0],
+    'null origin' => [['REQUEST_METHOD' => 'POST', 'HTTP_ORIGIN' => 'null'], 0],
+    'origin on another port' => [['REQUEST_METHOD' => 'POST', 'HTTP_ORIGIN' => 'https://shop.example:8443'], 0],
+    'no origin' => [['REQUEST_METHOD' => 'POST'], 0],
+    'GET' => [['REQUEST_METHOD' => 'GET', 'HTTP_SEC_FETCH_SITE' => 'same-origin'], 0],
+] as $name => [$headers, $added]) {
+    $_SERVER = ['HTTP_HOST' => 'shop.example'] + $headers;
+    $count = count(GDPRLog::$logs);
+    $grant->displayAjax();
+    check_eq(count(GDPRLog::$logs) - $count, $added, 'grant controller: ' . $name);
+}
+$_SERVER = $server;
 check(strpos((new Hardalanalytics())->hookDisplayHeader([]), 'data-consent') === false, 'no stored grant leaves the tag without consent');
 Shop::$multishop = true;
 

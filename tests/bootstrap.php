@@ -69,9 +69,13 @@ function check_eq($actual, $expected, $name)
 class Module
 {
     public $id = 19;
+    public static $psgdprVersion = '1.4.4';
 
     public static function getInstanceByName($name)
     {
+        if ($name === 'psgdpr') {
+            return (object) ['version' => self::$psgdprVersion];
+        }
         return $name === 'ps_wirepayment' ? (object) ['displayName' => 'Bank transfer'] : false;
     }
 
